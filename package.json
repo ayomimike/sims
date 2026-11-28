@@ -1,0 +1,15 @@
+{
+  "name": "smart-inventory",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Smart Inventory Management System",
+  "workspaces": [
+    "server"
+  ],
+  "scripts": {
+    "start": "npm --workspace server start"
+  },
+  "engines": {
+    "node": ">=22 <25"
+  }
+}
