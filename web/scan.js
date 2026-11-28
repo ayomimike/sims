@@ -6,9 +6,7 @@
 
   let renderId = 0;
   let scanId = 0;
-  let cameraStream = null;
-  let animationFrame = null;
-  let detector = null;
+  let scannerControls = null;
   let options = null;
   let container = null;
 
@@ -35,14 +33,8 @@
 
   function stopCamera() {
     scanId += 1;
-    if (animationFrame !== null) {
-      window.cancelAnimationFrame(animationFrame);
-      animationFrame = null;
-    }
-    if (cameraStream) {
-      cameraStream.getTracks().forEach((track) => track.stop());
-      cameraStream = null;
-    }
+    scannerControls?.stop();
+    scannerControls = null;
     const cameraView = container?.querySelector('.scan-camera-view');
     cameraView?.classList.remove('scan-camera-active');
     const video = container?.querySelector('#scan-camera-video');
@@ -128,41 +120,14 @@
     setCameraStatus(message, 'scan-camera-status-error');
   }
 
-  async function scanVideo(video, currentScan) {
-    if (currentScan !== scanId || !cameraStream) return;
-    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-      try {
-        const detections = await detector.detect(video);
-        if (currentScan !== scanId) return;
-        const code = detections.find((item) => item.rawValue)?.rawValue;
-        if (code) {
-          stopCamera();
-          setCameraStatus(`Code detected: ${code}. Looking up product…`);
-          container.querySelector('#scan-code-input').value = code;
-          await lookupCode(code);
-          return;
-        }
-      } catch {
-        if (currentScan === scanId) {
-          stopCamera();
-          setCameraStatus('The browser could not read this camera frame. Try manual code entry or restart the camera.', 'scan-camera-status-error');
-          return;
-        }
-      }
-    }
-    if (currentScan === scanId) {
-      animationFrame = window.requestAnimationFrame(() => scanVideo(video, currentScan));
-    }
-  }
-
   async function startCamera() {
     stopCamera();
-    if (!('BarcodeDetector' in window)) {
-      setCameraStatus('This browser does not support built-in barcode scanning. Enter the barcode or SKU below.', 'scan-camera-status-error');
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraStatus('Camera access is unavailable. Use a secure connection (HTTPS or localhost), or enter the code below.', 'scan-camera-status-error');
+      return;
+    }
+    if (!window.ZXingBrowser?.BrowserMultiFormatReader) {
+      setCameraStatus('Camera scanning support could not be loaded. Check your internet connection, or enter the code below.', 'scan-camera-status-error');
       return;
     }
 
@@ -172,28 +137,31 @@
     setCameraStatus('Requesting camera permission…');
 
     try {
-      const supportedFormats = typeof window.BarcodeDetector.getSupportedFormats === 'function'
-        ? await window.BarcodeDetector.getSupportedFormats()
-        : ['qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e'];
-      const formats = ['qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e']
-        .filter((format) => supportedFormats.includes(format));
-      if (!formats.length) throw new Error('This browser cannot read QR or supported product barcodes. Enter the code below.');
-
-      detector = new window.BarcodeDetector({ formats });
-      cameraStream = await navigator.mediaDevices.getUserMedia({
+      const currentScan = ++scanId;
+      const video = container.querySelector('#scan-camera-video');
+      const reader = new window.ZXingBrowser.BrowserMultiFormatReader();
+      const controls = await reader.decodeFromConstraints({
         audio: false,
         video: { facingMode: { ideal: 'environment' } },
+      }, video, (result, _error, scanner) => {
+        if (currentScan !== scanId || !result) return;
+        const code = result.getText();
+        if (!code) return;
+        scanner.stop();
+        stopCamera();
+        setCameraStatus(`Code detected: ${code}. Looking up product…`);
+        container.querySelector('#scan-code-input').value = code;
+        lookupCode(code);
       });
-      const video = container.querySelector('#scan-camera-video');
-      video.srcObject = cameraStream;
+      if (currentScan !== scanId) {
+        controls.stop();
+        return;
+      }
+      scannerControls = controls;
       container.querySelector('.scan-camera-view').classList.add('scan-camera-active');
-      await video.play();
-
-      const currentScan = ++scanId;
       button.disabled = false;
       button.textContent = 'Stop camera';
       setCameraStatus('Camera is ready. Hold a barcode or QR code inside the frame.');
-      animationFrame = window.requestAnimationFrame(() => scanVideo(video, currentScan));
     } catch (error) {
       handleCameraError(error);
     }
@@ -205,7 +173,7 @@
       lookupCode(container.querySelector('#scan-code-input').value);
     });
     container.querySelector('#scan-camera-button').addEventListener('click', () => {
-      if (cameraStream) {
+      if (scannerControls) {
         stopCamera();
         setCameraStatus('Camera stopped.');
       } else {
@@ -231,7 +199,7 @@
       <div class="scan-workspace">
         <section class="scan-camera-card" aria-labelledby="scan-camera-title">
           <div class="scan-section-heading">
-            <div><h2 id="scan-camera-title">Use your camera</h2><p>Works on supported browsers with camera permission.</p></div>
+            <div><h2 id="scan-camera-title">Use your camera</h2><p>Allow camera access to scan a barcode or QR code.</p></div>
             <span class="scan-camera-icon" aria-hidden="true">⌗</span>
           </div>
           <div class="scan-camera-view">
