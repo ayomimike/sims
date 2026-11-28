@@ -906,7 +906,7 @@ app.use((error, req, res, next) => {
 });
 
 if (require.main === module) {
-  app.listen(PORT, () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`SIMS server running at http://localhost:${PORT}`);
   });
 }
