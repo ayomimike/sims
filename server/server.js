@@ -126,6 +126,20 @@ function recordTransaction({ productId, type, quantity, userId, note }) {
   return { product_id: productId, quantity: newBalance };
 }
 
+// INV plus eight or more digits is reserved for the auto-generated barcodes
+// created by the products_generate_barcode trigger in schema.sql.
+const AUTO_BARCODE_PATTERN = /^INV\d{8,}$/;
+const RESERVED_BARCODE_ERROR = 'Barcodes such as INV00000001 are reserved for auto-generated codes. '
+  + 'Leave the field blank or use a different code.';
+
+function autoBarcode(productId) {
+  return `INV${String(productId).padStart(8, '0')}`;
+}
+
+function isReservedBarcode(value) {
+  return typeof value === 'string' && AUTO_BARCODE_PATTERN.test(value.trim());
+}
+
 function productDetails(productId) {
   return db.prepare(
     `SELECT p.product_id, p.name, p.sku, p.barcode_value, p.category_id,
@@ -422,6 +436,10 @@ app.post('/api/products', requireRoles('admin', 'storekeeper'), (req, res, next)
   const validationError = productInputError(req.body);
   if (validationError) return res.status(400).json({ error: validationError });
 
+  if (isReservedBarcode(req.body.barcode_value)) {
+    return res.status(400).json({ error: RESERVED_BARCODE_ERROR });
+  }
+
   const openingQuantity = req.body.quantity === undefined ? 0 : req.body.quantity;
   try {
     const createProduct = db.transaction(() => {
@@ -489,6 +507,20 @@ app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), (req, res, ne
   }
   assignments.push("updated_at = datetime('now')");
   values.push(Number(req.params.id));
+
+  // A reserved code is accepted only if it is this product's own auto code,
+  // or the code it already has (the edit form sends it back unchanged).
+  if (isReservedBarcode(req.body.barcode_value)) {
+    const productId = Number(req.params.id);
+    const barcode = req.body.barcode_value.trim();
+    const existing = db.prepare(
+      'SELECT barcode_value FROM products WHERE product_id = ? AND active = 1',
+    ).get(productId);
+    if (!existing) return res.status(404).json({ error: 'Product not found.' });
+    if (barcode !== existing.barcode_value && barcode !== autoBarcode(productId)) {
+      return res.status(400).json({ error: RESERVED_BARCODE_ERROR });
+    }
+  }
 
   try {
     const updateProduct = db.transaction(() => {
