@@ -26,12 +26,17 @@
 .product-form-field > label { display: block; margin-bottom: 6px; color: #394559; font-size: 10px; font-weight: 600; }
 .product-form-field > label span, .required-note span { color: var(--amber); }
 .product-form-field .form-control, .product-form-field .form-select { min-height: 39px; border-color: #dce1e8; border-radius: 7px; color: var(--text); font-size: 11px; box-shadow: none; }
+.product-form-field textarea.form-control { min-height: 80px; resize: vertical; }
 .product-form-field .form-control:focus, .product-form-field .form-select:focus { border-color: var(--amber); box-shadow: 0 0 0 3px rgb(184 116 26 / 12%); }
 .product-form-field .form-control::placeholder { color: #a0a9b5; }
 .product-form-field [aria-invalid="true"] { border-color: var(--red); }
 .field-help, .field-error { display: block; min-height: 13px; margin-top: 4px; font-size: 9px; line-height: 1.4; }
 .field-help { color: #939cab; }
 .field-error { color: var(--red); }
+.product-image-preview { display: grid; min-height: 130px; margin-bottom: 8px; place-items: center; overflow: hidden; border: 1px dashed #cbd1da; border-radius: 8px; background: #f8f9fb; color: var(--muted); font-size: 10px; }
+.product-image-preview img { display: block; max-width: 100%; max-height: 220px; object-fit: contain; }
+.product-image-remove { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--muted); font-size: 10px; }
+.product-image-remove input { accent-color: var(--amber); }
 .product-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; padding-top: 16px; border-top: 1px solid #eef0f3; }
 .required-note { color: #929baa; font-size: 9px; }
 .product-form-actions { display: flex; justify-content: flex-end; gap: 8px; }

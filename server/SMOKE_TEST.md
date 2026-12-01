@@ -23,6 +23,20 @@ Keep this window open. The first server start creates `sims.db` and the
 `admin@example.com` account if it does not already exist. Keep `.env` and
 `sims.db` private; both are excluded from Git.
 
+## Automated backend tests
+
+From the repository root, run:
+
+```powershell
+npm --workspace server test
+```
+
+These automated tests use temporary databases and image folders. They verify
+that existing product and user tables are migrated safely, product details and
+images can be saved and edited, staff contact details and account history work,
+successful sign-ins are tracked, audit history cannot be changed, invalid date
+ranges are rejected, and JSON API clients remain supported.
+
 ## 2. Sign in and create a sample product
 
 Open a second PowerShell window:
@@ -100,6 +114,8 @@ $userBody = @{
   email = $email
   password = "CashierTest@123"
   role = "cashier"
+  staff_id = "SMOKE-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+  phone = "+2348000000000"
 } | ConvertTo-Json -Compress
 $cashier = curl.exe -sS -X POST "$base/users" `
   -H $auth `
@@ -110,6 +126,12 @@ $cashierLogin = curl.exe -sS -X POST "$base/auth/login" `
   -H "Content-Type: application/json" `
   -d "{`"email`":`"$email`",`"password`":`"CashierTest@123`"}" | ConvertFrom-Json
 $cashierAuth = "Authorization: Bearer $($cashierLogin.token)"
+
+# Review the new account details, last sign-in, and creation audit entry.
+$users = curl.exe -sS "$base/users" -H $auth | ConvertFrom-Json
+$cashierUser = $users.users | Where-Object { $_.email -eq $email }
+$cashierUser | Select-Object name, email, staff_id, phone, last_login_at
+curl.exe -sS "$base/users/$($cashierUser.user_id)/audit" -H $auth
 
 # Cashiers may view products, but product creation should return HTTP 403.
 curl.exe -sS -w "`nHTTP %{http_code}`n" -X POST "$base/products" `

@@ -1,24 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
+  Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { apiRequest, isValidUser, normalizeApiBaseUrl } from './src/api';
+import NativePages from './src/NativePages';
 
-const DEFAULT_API_URL = 'http://10.0.2.2:4000/api';
-const API_URL_KEY = 'sims_mobile_api_url';
+const DEFAULT_API_URL = 'https://smart-inventory-server-production.up.railway.app/api';
 const TOKEN_KEY = 'sims_mobile_token';
+const MINIMUM_SPLASH_DURATION_MS = 1400;
 
 async function readStoredValue(key) {
   if (Platform.OS === 'web') {
@@ -55,9 +62,24 @@ const roleTools = {
   cashier: ['Products', 'Sales'],
 };
 
-function Brand() {
+const mobileNavigation = [
+  { route: 'dashboard', label: 'Dashboard', roles: ['admin', 'storekeeper', 'cashier'] },
+  { route: 'products', label: 'Products', roles: ['admin', 'storekeeper', 'cashier'] },
+  { route: 'scan', label: 'Scan', roles: ['admin', 'storekeeper'] },
+  { route: 'stock-in', label: 'Stock in', roles: ['admin', 'storekeeper'] },
+  { route: 'stock-out', label: 'Stock out', roles: ['admin', 'storekeeper'] },
+  { route: 'sales', label: 'Sales', roles: ['admin', 'storekeeper', 'cashier'] },
+  { route: 'labels', label: 'Labels', roles: ['admin', 'storekeeper'] },
+  { route: 'reports', label: 'Reports', roles: ['admin', 'storekeeper'] },
+  { route: 'alerts', label: 'Alerts', roles: ['admin', 'storekeeper', 'cashier'] },
+  { route: 'suppliers', label: 'Suppliers', roles: ['admin', 'storekeeper'] },
+  { route: 'users', label: 'Users', roles: ['admin'] },
+  { route: 'settings', label: 'Settings', roles: ['admin', 'storekeeper', 'cashier'] },
+];
+
+function Brand({ compact = false }) {
   return (
-    <View style={styles.brand}>
+    <View style={[styles.brand, compact && styles.homeHeaderBrand]}>
       <View style={styles.brandMark}><Text style={styles.brandLetter}>S</Text></View>
       <Text style={styles.brandName}>SIMS<Text style={styles.brandPeriod}>.</Text></Text>
     </View>
@@ -100,8 +122,13 @@ function ActionButton({ label, onPress, disabled = false, secondary = false }) {
   );
 }
 
-export default function App() {
-  const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
+function AppContent() {
+  const apiUrl = DEFAULT_API_URL;
+  const { width: screenWidth } = useWindowDimensions();
+  const cartPosition = useRef(new Animated.Value(0)).current;
+  const splashStartedAt = useRef(Date.now());
+  const cartTrackWidth = Math.max(170, Math.min(300, screenWidth - 80));
+  const cartTravel = cartTrackWidth - 50;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -110,25 +137,48 @@ export default function App() {
   const [dashboard, setDashboard] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState('');
+  const [activeScreen, setActiveScreen] = useState('dashboard');
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [pageRefreshKey, setPageRefreshKey] = useState(0);
+  const [productToOpen, setProductToOpen] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsError, setProductsError] = useState('');
+  const [productSearch, setProductSearch] = useState('');
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [productDetailLoading, setProductDetailLoading] = useState(false);
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const productRequestId = useRef(0);
+  const barcodeHandled = useRef(false);
   const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    if (!loading) return undefined;
+
+    cartPosition.setValue(0);
+    const animation = Animated.loop(Animated.timing(cartPosition, {
+      toValue: cartTravel,
+      duration: 1600,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }));
+    animation.start();
+    return () => animation.stop();
+  }, [cartPosition, cartTravel, loading]);
 
   useEffect(() => {
     let active = true;
 
     async function restoreSession() {
       try {
-        const [savedApiUrl, token] = await Promise.all([
-          readStoredValue(API_URL_KEY),
-          readStoredValue(TOKEN_KEY),
-        ]);
-        const serverUrl = savedApiUrl || DEFAULT_API_URL;
-        if (active) setApiUrl(serverUrl);
+        const token = await readStoredValue(TOKEN_KEY);
 
         if (token) {
           try {
-            const result = await apiRequest(serverUrl, '/auth/me', { token });
+            const result = await apiRequest(apiUrl, '/auth/me', { token });
             if (!isValidUser(result.user)) {
               throw new Error('The SIMS server returned an invalid account.');
             }
@@ -147,6 +197,13 @@ export default function App() {
       } catch {
         if (active) setErrorMessage('Could not load the saved SIMS session. Please try again.');
       } finally {
+        const splashTimeRemaining = Math.max(
+          0,
+          MINIMUM_SPLASH_DURATION_MS - (Date.now() - splashStartedAt.current),
+        );
+        if (splashTimeRemaining) {
+          await new Promise((resolve) => setTimeout(resolve, splashTimeRemaining));
+        }
         if (active) setLoading(false);
       }
     }
@@ -157,25 +214,23 @@ export default function App() {
 
   async function signIn() {
     setErrorMessage('');
-    if (!email.trim() || !password) {
-      setErrorMessage('Enter your email address and password.');
+    const emailAddress = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress) || !password) {
+      setErrorMessage('Enter a valid email address and password.');
       return;
     }
 
     setSigningIn(true);
     try {
-      const serverUrl = normalizeApiBaseUrl(apiUrl);
-      await writeStoredValue(API_URL_KEY, serverUrl);
-      const result = await apiRequest(serverUrl, '/auth/login', {
+      const result = await apiRequest(apiUrl, '/auth/login', {
         method: 'POST',
-        body: { email: email.trim(), password },
+        body: { email: emailAddress, password },
       });
       if (typeof result.token !== 'string' || !isValidUser(result.user)) {
         throw new Error('The SIMS server returned an invalid sign-in response.');
       }
 
       await writeStoredValue(TOKEN_KEY, result.token);
-      setApiUrl(serverUrl);
       setToken(result.token);
       setUser(result.user);
       setPassword('');
@@ -186,18 +241,27 @@ export default function App() {
     }
   }
 
-  async function signOut() {
+  const signOut = useCallback(async () => {
     try {
       await deleteStoredValue(TOKEN_KEY);
       setUser(null);
       setToken(null);
       setDashboard(null);
+      setProducts([]);
+      setSelectedProduct(null);
+      setActiveScreen('dashboard');
+      setProductToOpen(null);
+      setProductSearch('');
+      setProductsError('');
+      setScannerVisible(false);
       setPassword('');
       setErrorMessage('');
     } catch {
       setErrorMessage('Could not clear the saved sign-in. Please try again.');
     }
-  }
+  }, []);
+
+  const clearProductToOpen = useCallback(() => setProductToOpen(null), []);
 
   async function refreshDashboard(showSpinner = true) {
     if (!token) return;
@@ -213,6 +277,8 @@ export default function App() {
         setToken(null);
         setUser(null);
         setDashboard(null);
+        setActiveScreen('dashboard');
+        setScannerVisible(false);
       }
     } finally {
       setDashboardLoading(false);
@@ -223,12 +289,130 @@ export default function App() {
     if (user && token) refreshDashboard(true);
   }, [user, token, apiUrl]);
 
+  async function refreshProducts(showSpinner = true) {
+    const requestId = ++productRequestId.current;
+    if (showSpinner) setProductsLoading(true);
+    setProductsError('');
+    try {
+      const query = productSearch.trim()
+        ? `?search=${encodeURIComponent(productSearch.trim())}`
+        : '';
+      const result = await apiRequest(apiUrl, `/products${query}`, { token });
+      if (requestId === productRequestId.current) {
+        setProducts(Array.isArray(result.products) ? result.products : []);
+      }
+    } catch (error) {
+      if (requestId === productRequestId.current) {
+        setProductsError(error.message);
+        if (error.status === 401) {
+          await deleteStoredValue(TOKEN_KEY);
+          setToken(null);
+          setUser(null);
+          setDashboard(null);
+        }
+      }
+    } finally {
+      if (requestId === productRequestId.current) setProductsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!user || !token || activeScreen !== 'legacy-products' || selectedProduct) return undefined;
+    const timeout = setTimeout(() => refreshProducts(), 250);
+    return () => {
+      clearTimeout(timeout);
+      productRequestId.current += 1;
+    };
+  }, [activeScreen, productSearch, selectedProduct, user, token, apiUrl]);
+
+  async function openProduct(productId) {
+    setProductDetailLoading(true);
+    setProductsError('');
+    try {
+      const result = await apiRequest(apiUrl, `/products/${encodeURIComponent(productId)}`, { token });
+      setSelectedProduct(result.product);
+    } catch (error) {
+      setProductsError(error.message);
+    } finally {
+      setProductDetailLoading(false);
+    }
+  }
+
+  async function startScanner() {
+    setProductsError('');
+    try {
+      if (!cameraPermission?.granted) {
+        const permission = await requestCameraPermission();
+        if (!permission.granted) {
+          setProductsError('Camera access is needed to scan. You can still search by name, SKU, or barcode.');
+          return;
+        }
+      }
+      barcodeHandled.current = false;
+      setScannerVisible(true);
+    } catch (error) {
+      setProductsError(error.message || 'Camera permission could not be requested.');
+    }
+  }
+
+  async function handleBarcodeScanned({ data }) {
+    if (barcodeHandled.current) return;
+    barcodeHandled.current = true;
+    setScannerVisible(false);
+    setProductsLoading(true);
+    setProductsError('');
+    try {
+      const result = await apiRequest(
+        apiUrl,
+        `/products/barcode/${encodeURIComponent(data)}`,
+        { token },
+      );
+      const details = await apiRequest(
+        apiUrl,
+        `/products/${encodeURIComponent(result.product.product_id)}`,
+        { token },
+      );
+      setSelectedProduct(details.product);
+      setProductSearch('');
+    } catch (error) {
+      setProductsError(error.message);
+    } finally {
+      setProductsLoading(false);
+    }
+  }
+
+  function closeProductDetails() {
+    setSelectedProduct(null);
+    setProductsError('');
+  }
+
+  function productImageUri(imagePath) {
+    if (!imagePath) return null;
+    const serverUrl = normalizeApiBaseUrl(apiUrl).replace(/\/api\/?$/, '');
+    return `${serverUrl}/product-images/${encodeURIComponent(imagePath)}`;
+  }
+
+  const availableNavigation = mobileNavigation.filter((item) => item.roles.includes(user?.role));
+
   if (loading) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar barStyle="dark-content" />
         <View style={styles.loadingScreen}>
-          <ActivityIndicator color="#b8741a" size="large" />
+          <View style={styles.splashBrand}>
+            <View style={styles.splashMark}><Text style={styles.splashMarkLetter}>S</Text></View>
+            <Text style={styles.splashBrandName}>SIMS<Text style={styles.splashBrandPeriod}>.</Text></Text>
+            <Text style={styles.splashTagline}>SMART INVENTORY MANAGEMENT</Text>
+          </View>
+          <View style={[styles.cartTrack, { width: cartTrackWidth }]}>
+            <View style={styles.cartTrackLine} />
+            <Animated.View style={[styles.loadingCart, { transform: [{ translateX: cartPosition }] }]}>
+              <View style={styles.cartHandle} />
+              <View style={styles.cartBasket} />
+              <View style={styles.cartWheelLeft} />
+              <View style={styles.cartWheelRight} />
+            </Animated.View>
+          </View>
           <Text style={styles.loadingText}>Checking your SIMS session…</Text>
         </View>
       </SafeAreaView>
@@ -239,25 +423,47 @@ export default function App() {
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
       {user ? (
-        <ScrollView
-          contentContainerStyle={styles.homeScroll}
-          refreshControl={
-            <RefreshControl
-              refreshing={dashboardLoading}
-              onRefresh={() => refreshDashboard(false)}
-              colors={["#b8741a"]}
-              tintColor="#b8741a"
-            />
-          }
-        >
+      <>
+        <View style={styles.homeScreen}>
           <View style={styles.homeHeader}>
-            <Brand />
-            <TouchableOpacity accessibilityRole="button" onPress={signOut} style={styles.signOutButton}>
-              <Text style={styles.signOutText}>Sign out</Text>
-            </TouchableOpacity>
+            <View style={styles.homeHeaderBrand}>
+              <TouchableOpacity
+                accessibilityLabel="Open navigation"
+                accessibilityRole="button"
+                onPress={() => setNavigationOpen(true)}
+                style={styles.menuButton}
+              >
+                <View style={styles.menuLine} />
+                <View style={styles.menuLine} />
+                <View style={styles.menuLine} />
+              </TouchableOpacity>
+              <Brand compact />
+            </View>
+            <View style={styles.homeHeaderActions}>
+              <TouchableOpacity accessibilityRole="button" onPress={signOut} style={styles.signOutButton}>
+                <Text style={styles.signOutText}>Sign out</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
+          <ScrollView
+            style={styles.homeContentScroll}
+            contentContainerStyle={styles.homeScroll}
+            refreshControl={
+              <RefreshControl
+                refreshing={activeScreen === 'dashboard' && dashboardLoading}
+                onRefresh={() => activeScreen === 'dashboard'
+                  ? refreshDashboard(false)
+                  : setPageRefreshKey((current) => current + 1)}
+                colors={["#b8741a"]}
+                tintColor="#b8741a"
+              />
+            }
+          >
+          {activeScreen === 'dashboard' ? (
           <View style={styles.homeContent}>
+            {activeScreen === 'dashboard' ? (
+              <>
             <Text style={styles.eyebrow}>MOBILE DASHBOARD</Text>
             <Text style={styles.homeTitle}>Welcome, {user.name.split(' ')[0]}.</Text>
             <Text style={styles.homeSubtitle}>{roleLabels[user.role]} · Pull down to refresh</Text>
@@ -349,8 +555,266 @@ export default function App() {
                 </View>
               </>
             ) : null}
-          </View>
-        </ScrollView>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.eyebrow}>PRODUCT INVENTORY</Text>
+                  <Text style={styles.homeTitle}>Products</Text>
+                  <Text style={styles.homeSubtitle}>Search by product name, brand, SKU, or barcode.</Text>
+
+                  {selectedProduct ? (
+                    <View style={styles.productDetails}>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={closeProductDetails}
+                        style={styles.backToProducts}
+                      >
+                        <Text style={styles.backToProductsText}>‹  Back to products</Text>
+                      </TouchableOpacity>
+                      {productDetailLoading ? (
+                        <ActivityIndicator color="#b8741a" style={styles.productDetailLoading} />
+                      ) : (
+                        <>
+                          {productImageUri(selectedProduct.image_path) ? (
+                            <Image
+                              source={{ uri: productImageUri(selectedProduct.image_path) }}
+                              style={styles.productImage}
+                              resizeMode="cover"
+                            />
+                          ) : null}
+                          <Text style={styles.productTitle}>{selectedProduct.name}</Text>
+                          <Text style={styles.productCode}>
+                            {selectedProduct.barcode_value || selectedProduct.sku || 'No barcode or SKU'}
+                          </Text>
+                          <View style={styles.productFacts}>
+                            <View style={styles.productFact}>
+                              <Text style={styles.productFactLabel}>In stock</Text>
+                              <Text style={styles.productFactValue}>{selectedProduct.quantity}</Text>
+                            </View>
+                            <View style={styles.productFact}>
+                              <Text style={styles.productFactLabel}>Reorder level</Text>
+                              <Text style={styles.productFactValue}>{selectedProduct.reorder_level}</Text>
+                            </View>
+                            <View style={styles.productFact}>
+                              <Text style={styles.productFactLabel}>Unit price</Text>
+                              <Text style={styles.productFactValue}>{formatNaira(selectedProduct.unit_price)}</Text>
+                            </View>
+                          </View>
+                          {selectedProduct.category_name ? (
+                            <Text style={styles.productMetadata}>Category: {selectedProduct.category_name}</Text>
+                          ) : null}
+                          {selectedProduct.brand ? (
+                            <Text style={styles.productMetadata}>Brand: {selectedProduct.brand}</Text>
+                          ) : null}
+                          {selectedProduct.description ? (
+                            <Text style={styles.productDescription}>{selectedProduct.description}</Text>
+                          ) : null}
+                          {selectedProduct.production_date ? (
+                            <Text style={styles.productMetadata}>Production date: {selectedProduct.production_date}</Text>
+                          ) : null}
+                          {selectedProduct.expiry_date ? (
+                            <Text style={styles.productMetadata}>Expiry date: {selectedProduct.expiry_date}</Text>
+                          ) : null}
+                        </>
+                      )}
+                    </View>
+                  ) : (
+                    <>
+                      <TextInput
+                        accessibilityLabel="Search products"
+                        autoCapitalize="none"
+                        onChangeText={setProductSearch}
+                        placeholder="Search products..."
+                        returnKeyType="search"
+                        style={styles.productSearchInput}
+                        value={productSearch}
+                      />
+                      <View style={styles.productActions}>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          onPress={startScanner}
+                          style={styles.scanButton}
+                        >
+                          <Text style={styles.scanButtonText}>Scan barcode / QR</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          onPress={() => refreshProducts()}
+                          style={styles.refreshProductsButton}
+                        >
+                          <Text style={styles.refreshProductsText}>Refresh</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {productsError ? (
+                        <View accessibilityRole="alert" style={styles.errorBox}>
+                          <Text style={styles.errorText}>{productsError}</Text>
+                        </View>
+                      ) : null}
+                      {productDetailLoading ? (
+                        <View style={styles.productLookupLoading}>
+                          <ActivityIndicator color="#b8741a" size="small" />
+                          <Text style={styles.loadingText}>Opening product…</Text>
+                        </View>
+                      ) : null}
+                      {productsLoading && products.length ? (
+                        <ActivityIndicator color="#b8741a" style={styles.productRefreshLoading} size="small" />
+                      ) : null}
+                      {productsLoading && !products.length ? (
+                        <View style={styles.dashboardLoading}>
+                          <ActivityIndicator color="#b8741a" />
+                          <Text style={styles.loadingText}>Loading products…</Text>
+                        </View>
+                      ) : products.length ? (
+                        <View style={styles.productList}>
+                          {products.map((product) => (
+                            <TouchableOpacity
+                              accessibilityRole="button"
+                              key={product.product_id}
+                              onPress={() => openProduct(product.product_id)}
+                              style={styles.productRow}
+                            >
+                              <View style={styles.productRowCopy}>
+                                <Text style={styles.productRowName}>{product.name}</Text>
+                                <Text style={styles.productRowCode}>
+                                  {product.barcode_value || product.sku || 'No barcode or SKU'}
+                                </Text>
+                              </View>
+                              <View style={styles.productRowStock}>
+                                <Text style={[
+                                  styles.productRowQuantity,
+                                  Number(product.quantity) <= Number(product.reorder_level) && styles.productRowLow,
+                                ]}>{product.quantity} in stock</Text>
+                                <Text style={styles.productRowPrice}>{formatNaira(product.unit_price)}</Text>
+                              </View>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      ) : !productsLoading && !productsError ? (
+                        <Text style={styles.productEmpty}>
+                          {productSearch ? 'No products match your search.' : 'No active products found.'}
+                        </Text>
+                      ) : null}
+                    </>
+                  )}
+                </>
+              )}
+            </View>
+          ) : (
+            <NativePages
+              apiUrl={apiUrl}
+              initialProductId={productToOpen}
+              onNavigate={setActiveScreen}
+              onProductFound={(productId) => {
+                setProductToOpen(productId);
+                setActiveScreen('products');
+              }}
+              onProductOpened={clearProductToOpen}
+              onUnauthorized={signOut}
+              screen={activeScreen}
+              refreshKey={pageRefreshKey}
+              token={token}
+              user={user}
+            />
+          )}
+          </ScrollView>
+        </View>
+
+          <Modal
+            animationType="fade"
+            onRequestClose={() => setNavigationOpen(false)}
+            transparent
+            visible={navigationOpen}
+          >
+            <View style={styles.navigationOverlay}>
+              <TouchableOpacity
+                accessibilityLabel="Close navigation"
+                accessibilityRole="button"
+                activeOpacity={1}
+                onPress={() => setNavigationOpen(false)}
+                style={styles.navigationBackdrop}
+              />
+              <SafeAreaView style={styles.navigationDrawer}>
+                <View style={styles.navigationDrawerHeader}>
+                  <View style={styles.navigationBrand}>
+                    <View style={styles.brandMark}><Text style={styles.brandLetter}>S</Text></View>
+                    <Text style={styles.navigationBrandName}>SIMS<Text style={styles.brandPeriod}>.</Text></Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityLabel="Close navigation"
+                    accessibilityRole="button"
+                    onPress={() => setNavigationOpen(false)}
+                    style={styles.navigationClose}
+                  >
+                    <Text style={styles.navigationCloseText}>×</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.navigationCaption}>WORKSPACE</Text>
+                <ScrollView style={styles.navigationList}>
+                  {availableNavigation.map((item) => {
+                    const selected = activeScreen === item.route;
+                    return (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        key={item.route}
+                        onPress={() => {
+                          setActiveScreen(item.route);
+                          setNavigationOpen(false);
+                        }}
+                        style={[styles.navigationItem, selected && styles.navigationItemActive]}
+                      >
+                        <Text style={[styles.navigationText, selected && styles.navigationTextActive]}>
+                          {item.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                <View style={styles.navigationFooter}>
+                  <Text style={styles.navigationUser}>{user.name}</Text>
+                  <Text style={styles.navigationRole}>{roleLabels[user.role]}</Text>
+                </View>
+              </SafeAreaView>
+            </View>
+          </Modal>
+
+          <Modal
+            animationType="slide"
+            onRequestClose={() => {
+              barcodeHandled.current = false;
+              setScannerVisible(false);
+            }}
+            visible={scannerVisible}
+          >
+            <SafeAreaView style={styles.scannerPage}>
+              <View style={styles.scannerHeader}>
+                <Text style={styles.scannerTitle}>Scan a product code</Text>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => {
+                    barcodeHandled.current = false;
+                    setScannerVisible(false);
+                  }}
+                  style={styles.scannerClose}
+                >
+                  <Text style={styles.scannerCloseText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+              {scannerVisible ? (
+                <CameraView
+                  onBarcodeScanned={handleBarcodeScanned}
+                  onMountError={(event) => {
+                    setProductsError(event.message || 'The camera could not start.');
+                    setScannerVisible(false);
+                  }}
+                  style={styles.cameraPreview}
+                />
+              ) : null}
+              <Text style={styles.scannerHint}>Hold the barcode or QR code inside the camera view.</Text>
+            </SafeAreaView>
+          </Modal>
+        </>
       ) : (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -368,18 +832,6 @@ export default function App() {
                   <Text style={styles.errorText}>{errorMessage}</Text>
                 </View>
               ) : null}
-
-              <Text style={styles.fieldLabel}>SIMS server address</Text>
-              <TextInput
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                onChangeText={setApiUrl}
-                placeholder="http://10.0.2.2:4000/api"
-                style={styles.input}
-                value={apiUrl}
-              />
-              <Text style={styles.fieldHint}>For a physical phone, use your computer’s local network IP address.</Text>
 
               <Text style={styles.fieldLabel}>Email address</Text>
               <TextInput
@@ -399,7 +851,7 @@ export default function App() {
               <View style={styles.passwordRow}>
                 <TextInput
                   autoCapitalize="none"
-                  autoComplete="password"
+                  autoComplete="current-password"
                   onChangeText={setPassword}
                   onSubmitEditing={signIn}
                   placeholder="Enter your password"
@@ -425,6 +877,14 @@ export default function App() {
         </KeyboardAvoidingView>
       )}
     </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppContent />
+    </SafeAreaProvider>
   );
 }
 
@@ -475,7 +935,6 @@ const styles = StyleSheet.create({
     color: '#17233b',
     fontSize: 14,
   },
-  fieldHint: { marginTop: 5, color: '#8a94a4', fontSize: 10, lineHeight: 15 },
   passwordRow: { flexDirection: 'row', alignItems: 'center' },
   passwordInput: { flex: 1, paddingRight: 60 },
   passwordToggle: { position: 'absolute', right: 12, padding: 6 },
@@ -503,8 +962,23 @@ const styles = StyleSheet.create({
   },
   errorText: { color: '#a43b32', fontSize: 12, lineHeight: 18 },
   loginFootnote: { marginTop: 17, color: '#929baa', fontSize: 10, lineHeight: 16, textAlign: 'center' },
-  loadingScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  loadingScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, backgroundColor: '#f5f6f8' },
+  splashBrand: { alignItems: 'center' },
+  splashMark: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', marginBottom: 8, borderRadius: 16, backgroundColor: '#17233b' },
+  splashMarkLetter: { color: '#ffffff', fontSize: 30, fontWeight: '800' },
+  splashBrandName: { color: '#17233b', fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
+  splashBrandPeriod: { color: '#b8741a' },
+  splashTagline: { marginTop: 6, color: '#778196', fontSize: 9, fontWeight: '700', letterSpacing: 1.4 },
+  cartTrack: { height: 42, justifyContent: 'center', marginTop: 8 },
+  cartTrackLine: { position: 'absolute', right: 0, left: 0, top: 21, height: 2, borderRadius: 1, backgroundColor: '#e5e8ed' },
+  loadingCart: { position: 'absolute', left: 0, top: 3, width: 50, height: 34 },
+  cartHandle: { position: 'absolute', left: 0, top: 6, width: 18, height: 2, borderRadius: 1, backgroundColor: '#17233b', transform: [{ rotate: '52deg' }] },
+  cartBasket: { position: 'absolute', left: 13, top: 8, width: 29, height: 16, borderWidth: 2, borderColor: '#b8741a', borderRadius: 3 },
+  cartWheelLeft: { position: 'absolute', left: 18, top: 26, width: 6, height: 6, borderRadius: 3, backgroundColor: '#17233b' },
+  cartWheelRight: { position: 'absolute', left: 34, top: 26, width: 6, height: 6, borderRadius: 3, backgroundColor: '#17233b' },
   loadingText: { color: '#778196', fontSize: 12 },
+  homeScreen: { flex: 1 },
+  homeContentScroll: { flex: 1 },
   homeScroll: { flexGrow: 1, paddingBottom: 28 },
   homeHeader: {
     flexDirection: 'row',
@@ -513,7 +987,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 10,
   },
-  homeHeaderBrand: { marginBottom: 0 },
+  homeHeaderActions: { flexDirection: 'row', alignItems: 'center' },
+  homeHeaderBrand: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 0 },
+  menuButton: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#e5e8ed', borderRadius: 8, backgroundColor: '#ffffff' },
+  menuLine: { width: 18, height: 2, marginVertical: 2, borderRadius: 1, backgroundColor: '#17233b' },
+  navigationOverlay: { flex: 1, justifyContent: 'flex-start' },
+  navigationBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(9, 17, 30, 0.48)' },
+  navigationDrawer: { width: '84%', maxWidth: 280, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 16, backgroundColor: '#17233b', elevation: 22 },
+  navigationDrawerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 32 },
+  navigationBrand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  navigationBrandName: { color: '#ffffff', fontSize: 22, fontWeight: '800', letterSpacing: -0.5 },
+  navigationClose: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.08)' },
+  navigationCloseText: { color: '#ffffff', fontSize: 24, lineHeight: 26 },
+  navigationCaption: { marginHorizontal: 10, marginBottom: 12, color: '#8995a8', fontSize: 10, fontWeight: '700', letterSpacing: 1.1 },
+  navigationList: { flex: 1 },
+  navigationItem: { minHeight: 44, justifyContent: 'center', marginBottom: 4, paddingHorizontal: 12, borderLeftWidth: 3, borderLeftColor: 'transparent', borderRadius: 7 },
+  navigationItemActive: { borderLeftColor: '#d6963e', backgroundColor: 'rgba(255,255,255,0.09)' },
+  navigationText: { color: '#c0c8d4', fontSize: 13, fontWeight: '500' },
+  navigationTextActive: { color: '#ffffff' },
+  navigationFooter: { marginTop: 'auto', paddingTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.11)' },
+  navigationUser: { color: '#e4e8ee', fontSize: 12, fontWeight: '700' },
+  navigationRole: { marginTop: 3, color: '#8e9aae', fontSize: 10 },
+  screenSwitch: { paddingVertical: 9, paddingHorizontal: 10 },
+  screenSwitchText: { color: '#b8741a', fontSize: 12, fontWeight: '700' },
   signOutButton: { paddingVertical: 9, paddingHorizontal: 12 },
   signOutText: { color: '#536078', fontSize: 12, fontWeight: '700' },
   homeContent: { width: '100%', maxWidth: 560, alignSelf: 'center', padding: 20 },
@@ -554,6 +1050,71 @@ const styles = StyleSheet.create({
   accountFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 18, paddingHorizontal: 2 },
   accountFooterName: { color: '#929baa', fontSize: 9 },
   accountFooterRole: { color: '#929baa', fontSize: 9, fontWeight: '700' },
+  productSearchInput: {
+    minHeight: 46,
+    marginTop: 20,
+    paddingHorizontal: 13,
+    borderWidth: 1,
+    borderColor: '#dce1e8',
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+    color: '#17233b',
+    fontSize: 14,
+  },
+  productActions: { flexDirection: 'row', gap: 9, marginTop: 10 },
+  scanButton: {
+    flex: 1,
+    minHeight: 43,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#17233b',
+  },
+  scanButtonText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+  refreshProductsButton: {
+    minHeight: 43,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 15,
+    borderWidth: 1,
+    borderColor: '#dce1e8',
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+  },
+  refreshProductsText: { color: '#536078', fontSize: 11, fontWeight: '700' },
+  productList: { marginTop: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#e5e8ed', borderRadius: 11, backgroundColor: '#ffffff' },
+  productRow: { flexDirection: 'row', alignItems: 'center', minHeight: 68, paddingHorizontal: 13, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#f0f2f5' },
+  productRowCopy: { flex: 1, paddingRight: 10 },
+  productRowName: { color: '#263248', fontSize: 12, fontWeight: '700' },
+  productRowCode: { marginTop: 4, color: '#929baa', fontSize: 9 },
+  productRowStock: { alignItems: 'flex-end' },
+  productRowQuantity: { color: '#3b9967', fontSize: 10, fontWeight: '700' },
+  productRowLow: { color: '#b65d35' },
+  productRowPrice: { marginTop: 4, color: '#778196', fontSize: 9 },
+  productEmpty: { marginTop: 14, padding: 18, borderWidth: 1, borderColor: '#e5e8ed', borderRadius: 10, backgroundColor: '#ffffff', color: '#929baa', fontSize: 11, textAlign: 'center' },
+  productDetails: { marginTop: 18, padding: 16, borderWidth: 1, borderColor: '#e5e8ed', borderRadius: 11, backgroundColor: '#ffffff' },
+  backToProducts: { alignSelf: 'flex-start', marginBottom: 14 },
+  backToProductsText: { color: '#b8741a', fontSize: 11, fontWeight: '700' },
+  productDetailLoading: { marginVertical: 30 },
+  productLookupLoading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 16 },
+  productRefreshLoading: { marginTop: 12 },
+  productImage: { width: '100%', height: 190, marginBottom: 14, borderRadius: 8, backgroundColor: '#f2f4f7' },
+  productTitle: { color: '#17233b', fontSize: 20, fontWeight: '800' },
+  productCode: { marginTop: 5, color: '#8993a2', fontSize: 10 },
+  productFacts: { flexDirection: 'row', gap: 8, marginTop: 16 },
+  productFact: { flex: 1, minHeight: 65, justifyContent: 'center', padding: 9, borderRadius: 8, backgroundColor: '#f5f6f8' },
+  productFactLabel: { color: '#8993a2', fontSize: 8, fontWeight: '600' },
+  productFactValue: { marginTop: 5, color: '#263248', fontSize: 11, fontWeight: '800' },
+  productMetadata: { marginTop: 11, color: '#536078', fontSize: 10, lineHeight: 16 },
+  productDescription: { marginTop: 14, color: '#536078', fontSize: 11, lineHeight: 17 },
+  scannerPage: { flex: 1, backgroundColor: '#101828' },
+  scannerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 12 },
+  scannerTitle: { color: '#ffffff', fontSize: 15, fontWeight: '700' },
+  scannerClose: { paddingVertical: 8, paddingHorizontal: 10 },
+  scannerCloseText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+  cameraPreview: { flex: 1 },
+  scannerHint: { paddingHorizontal: 20, paddingVertical: 16, color: '#d0d5dd', fontSize: 11, textAlign: 'center' },
   accountCard: {
     flexDirection: 'row',
     alignItems: 'center',

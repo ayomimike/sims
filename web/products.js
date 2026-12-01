@@ -20,6 +20,16 @@
     maximumFractionDigits: 2,
   });
   const number = new Intl.NumberFormat('en-NG');
+  const dateFormatter = new Intl.DateTimeFormat('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+
+  function formatProductDate(value) {
+    return value ? dateFormatter.format(new Date(`${value}T00:00:00.000Z`)) : '—';
+  }
 
   function productStatus(product) {
     if (Number(product.quantity) === 0) return { text: 'Out of stock', className: 'out' };
@@ -216,14 +226,23 @@
           </div>
           <button class="dialog-close" type="button" data-close-dialog="product-detail-dialog" aria-label="Close">×</button>
         </div>
+        ${product.image_path
+          ? `<img class="product-detail-image" src="/product-images/${options.esc(encodeURIComponent(product.image_path))}" alt="${options.esc(product.name)}">`
+          : ''}
+        ${product.description
+          ? `<p class="product-detail-description">${options.esc(product.description)}</p>`
+          : ''}
         <span class="product-status ${status.className}">${status.text}</span>
         <div class="product-detail-grid" style="margin-top:15px">
           <div class="product-detail"><span>Barcode / QR code</span><strong>${options.esc(product.barcode_value || '—')}</strong></div>
           <div class="product-detail"><span>SKU</span><strong>${options.esc(product.sku || '—')}</strong></div>
+          <div class="product-detail"><span>Brand / manufacturer</span><strong>${options.esc(product.brand || '—')}</strong></div>
           <div class="product-detail"><span>Quantity</span><strong>${number.format(product.quantity)}</strong></div>
           <div class="product-detail"><span>Reorder level</span><strong>${number.format(product.reorder_level)}</strong></div>
           <div class="product-detail"><span>Unit price</span><strong>${money.format(Number(product.unit_price) || 0)}</strong></div>
           <div class="product-detail"><span>Supplier</span><strong>${options.esc(product.supplier_name || '—')}</strong></div>
+          <div class="product-detail"><span>Production date</span><strong>${formatProductDate(product.production_date)}</strong></div>
+          <div class="product-detail"><span>Expiry date</span><strong>${formatProductDate(product.expiry_date)}</strong></div>
         </div>
         <section class="detail-transactions">
           <h3>Recent stock transactions</h3>
@@ -384,7 +403,7 @@
         <label class="products-search">
           <span aria-hidden="true">⌕</span>
           <input id="products-search" class="form-control" type="search" value="${options.esc(state.search)}"
-            placeholder="Search name, SKU or barcode..." aria-label="Search products">
+            placeholder="Search name, brand, description, SKU or barcode..." aria-label="Search products">
         </label>
         <label class="visually-hidden" for="products-category">Filter by category</label>
         <select id="products-category" class="form-select products-filter">

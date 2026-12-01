@@ -154,6 +154,47 @@
           </div>
 
           <div class="product-form-field">
+            <label for="product-brand">Brand / manufacturer</label>
+            <input id="product-brand" name="brand" class="form-control" maxlength="100"
+              value="${escValue(product?.brand || '')}" autocomplete="off">
+            <small class="field-error" data-error-for="brand"></small>
+          </div>
+          <div class="product-form-field">
+            <label for="product-production-date">Production date</label>
+            <input id="product-production-date" name="production_date" class="form-control" type="date"
+              value="${escValue(product?.production_date || '')}">
+            <small class="field-error" data-error-for="production_date"></small>
+          </div>
+          <div class="product-form-field">
+            <label for="product-expiry-date">Expiry date</label>
+            <input id="product-expiry-date" name="expiry_date" class="form-control" type="date"
+              value="${escValue(product?.expiry_date || '')}">
+            <small class="field-error" data-error-for="expiry_date"></small>
+          </div>
+          <div class="product-form-field field-wide">
+            <label for="product-description">Description</label>
+            <textarea id="product-description" name="description" class="form-control"
+              maxlength="2000" rows="3">${escValue(product?.description || '')}</textarea>
+            <small class="field-help">Add useful details such as size, flavour, or packaging.</small>
+            <small class="field-error" data-error-for="description"></small>
+          </div>
+          <div class="product-form-field field-wide">
+            <label for="product-image">Product image</label>
+            <div id="product-image-preview" class="product-image-preview">
+              ${product?.image_path
+                ? `<img src="/product-images/${escValue(encodeURIComponent(product.image_path))}" alt="Current product image">`
+                : '<span>No image selected</span>'}
+            </div>
+            <input id="product-image" name="image" class="form-control" type="file"
+              accept="image/jpeg,image/png,image/webp">
+            <small class="field-help">JPEG, PNG, or WebP; maximum 5 MB.</small>
+            ${product?.image_path
+              ? '<label class="product-image-remove"><input name="remove_image" type="checkbox" value="true"> Remove current image</label>'
+              : ''}
+            <small class="field-error" data-error-for="image"></small>
+          </div>
+
+          <div class="product-form-field">
             <label for="product-price">Unit price (₦) <span aria-hidden="true">*</span></label>
             <input id="product-price" name="unit_price" class="form-control" type="number"
               min="0" max="9999999999.99" step="0.01" value="${escValue(product?.unit_price ?? '')}"
@@ -198,6 +239,9 @@
     const unitPrice = String(values.get('unit_price') || '').trim();
     const openingQuantity = String(values.get('quantity') || '0').trim();
     const reorderLevel = String(values.get('reorder_level') || '5').trim();
+    const productionDate = String(values.get('production_date') || '').trim();
+    const expiryDate = String(values.get('expiry_date') || '').trim();
+    const image = values.get('image');
 
     if (!name) errors.name = 'Enter a product name.';
     if (!unitPrice || !Number.isFinite(Number(unitPrice)) || Number(unitPrice) < 0) {
@@ -209,8 +253,19 @@
     if (!/^\d+$/.test(reorderLevel) || !Number.isSafeInteger(Number(reorderLevel))) {
       errors.reorder_level = 'Reorder level must be a safe whole number of zero or more.';
     }
+    if (productionDate && expiryDate && expiryDate < productionDate) {
+      errors.expiry_date = 'Expiry date cannot be earlier than the production date.';
+    }
+    if (image instanceof File && image.size > 0) {
+      if (image.size > 5 * 1024 * 1024) errors.image = 'Image must be 5 MB or smaller.';
+      else if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) {
+        errors.image = 'Choose a JPEG, PNG, or WebP image.';
+      }
+    }
 
-    return { errors, values, name, unitPrice, openingQuantity, reorderLevel };
+    return {
+      errors, values, name, unitPrice, openingQuantity, reorderLevel, productionDate, expiryDate,
+    };
   }
 
   function showFieldErrors(form, errors) {
@@ -228,6 +283,44 @@
     }
     const firstInvalid = form.querySelector('[aria-invalid="true"]');
     firstInvalid?.focus();
+  }
+
+  function bindImagePreview(form, product) {
+    const input = form.elements.namedItem('image');
+    const preview = form.querySelector('#product-image-preview');
+    const removeImage = form.elements.namedItem('remove_image');
+    const savedImagePath = product?.image_path || '';
+    let previewUrl = '';
+
+    function renderPreview(source, alt = '') {
+      preview.innerHTML = source
+        ? `<img src="${esc(source)}" alt="${esc(alt)}">`
+        : '<span>No image selected</span>';
+    }
+
+    function updatePreview() {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = '';
+      }
+      if (input.files?.[0]) {
+        if (removeImage) removeImage.checked = false;
+        previewUrl = URL.createObjectURL(input.files[0]);
+        renderPreview(previewUrl, 'Selected product image');
+      } else if (removeImage?.checked) {
+        renderPreview('');
+      } else if (savedImagePath) {
+        renderPreview(`/product-images/${encodeURIComponent(savedImagePath)}`, 'Current product image');
+      } else {
+        renderPreview('');
+      }
+    }
+
+    input.addEventListener('change', updatePreview);
+    removeImage?.addEventListener('change', updatePreview);
+    dialog.addEventListener('close', () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    }, { once: true });
   }
 
   async function loadLookups(options) {
@@ -340,21 +433,27 @@
     showFieldErrors(form, validation.errors);
     if (Object.keys(validation.errors).length) return;
 
-    const productData = {
-      name: validation.name,
-      sku: String(validation.values.get('sku') || '').trim() || null,
-      barcode_value: String(validation.values.get('barcode_value') || '').trim() || null,
-      category_id: validation.values.get('category_id')
-        ? Number(validation.values.get('category_id'))
-        : null,
-      supplier_id: validation.values.get('supplier_id')
-        ? Number(validation.values.get('supplier_id'))
-        : null,
-      unit_price: Number(validation.unitPrice),
-      reorder_level: Number(validation.reorderLevel),
-    };
+    const productData = new FormData(form);
+    productData.delete('image');
+    productData.set('name', validation.name);
+    productData.set('sku', String(validation.values.get('sku') || '').trim());
+    productData.set('barcode_value', String(validation.values.get('barcode_value') || '').trim());
+    productData.set('category_id', String(validation.values.get('category_id') || ''));
+    productData.set('supplier_id', String(validation.values.get('supplier_id') || ''));
+    productData.set('unit_price', String(Number(validation.unitPrice)));
+    productData.set('reorder_level', String(Number(validation.reorderLevel)));
+    productData.set('description', String(validation.values.get('description') || '').trim());
+    productData.set('brand', String(validation.values.get('brand') || '').trim());
+    productData.set('production_date', validation.productionDate);
+    productData.set('expiry_date', validation.expiryDate);
+    if (!editingProduct) {
+      productData.set('quantity', String(Number(validation.openingQuantity)));
+    } else {
+      productData.delete('quantity');
+    }
+    const imageInput = form.elements.namedItem('image');
+    if (imageInput.files?.[0]) productData.set('image', imageInput.files[0]);
 
-    if (!editingProduct) productData.quantity = Number(validation.openingQuantity);
     const isEditing = Boolean(editingProduct);
     const endpoint = isEditing
       ? `/api/products/${encodeURIComponent(editingProduct.product_id)}`
@@ -365,7 +464,7 @@
     try {
       const result = await formOptions.api(endpoint, {
         method: isEditing ? 'PUT' : 'POST',
-        body: JSON.stringify(productData),
+        body: productData,
       });
 
       if (isEditing) {
@@ -410,6 +509,7 @@
         prefilledBarcode,
       );
       activeDialog.querySelector('#product-form').addEventListener('submit', submitProduct);
+      bindImagePreview(activeDialog.querySelector('#product-form'), product);
       activeDialog.querySelectorAll('[data-product-form-close]').forEach((button) => {
         button.addEventListener('click', closeDialog);
       });

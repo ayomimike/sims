@@ -2,26 +2,64 @@
   "expo": {
     "name": "SIMS Inventory",
     "slug": "sims-inventory",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
+      "bundleIdentifier": "com.simsinventory.app",
       "supportsTablet": true
     },
     "android": {
+      "package": "com.simsinventory.app",
+      "versionCode": 7,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
-      }
+      },
+      "permissions": []
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-secure-store"
-    ]
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SIMS uses the camera to scan product barcodes and QR codes.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SIMS uses selected photos for product images.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#f5f6f8"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "b17f6f26-e538-4b6e-9641-40937dd02bc9"
+      }
+    },
+    "owner": "ayomike",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/b17f6f26-e538-4b6e-9641-40937dd02bc9",
+      "checkAutomatically": "ON_LOAD"
+    }
   }
 }

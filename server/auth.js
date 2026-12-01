@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const db = require('./db');
+const { recordUserAudit } = require('./user-audit');
 const router = express.Router();
 
 const TOKEN_LIFETIME = '8h';
@@ -88,6 +89,9 @@ router.post('/auth/login', (req, res, next) => {
       { expiresIn: TOKEN_LIFETIME },
     );
 
+    db.prepare(
+      "UPDATE users SET last_login_at = datetime('now') WHERE user_id = ? AND active = 1",
+    ).run(user.user_id);
     return res.json({ token, user: publicUser(user) });
   } catch (error) {
     return next(error);
@@ -125,9 +129,18 @@ router.post('/auth/change-password', requireAuth, (req, res, next) => {
     }
 
     const passwordHash = bcrypt.hashSync(newPassword, 12);
-    db.prepare(
-      'UPDATE users SET password_hash = ? WHERE user_id = ? AND active = 1',
-    ).run(passwordHash, req.user.user_id);
+    const changePassword = db.transaction(() => {
+      db.prepare(
+        'UPDATE users SET password_hash = ? WHERE user_id = ? AND active = 1',
+      ).run(passwordHash, req.user.user_id);
+      recordUserAudit(db, {
+        target: req.user,
+        actor: req.user,
+        action: 'password_changed',
+        changedFields: ['password'],
+      });
+    });
+    changePassword();
 
     return res.json({ message: 'Password changed successfully.' });
   } catch (error) {

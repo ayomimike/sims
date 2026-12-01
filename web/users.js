@@ -30,7 +30,8 @@
       const active = Number(user.active) === 1;
       if (selectedStatus === 'active' && !active) return false;
       if (selectedStatus === 'inactive' && active) return false;
-      return !query || `${user.name} ${user.email} ${user.role}`.toLocaleLowerCase().includes(query);
+      return !query || `${user.user_id} ${user.name} ${user.email} ${user.role} ${user.staff_id || ''} ${user.phone || ''}`
+        .toLocaleLowerCase().includes(query);
     });
   }
 
@@ -42,7 +43,7 @@
     resultCount.textContent = `${users.length} ${users.length === 1 ? 'team member' : 'team members'}`;
 
     if (!users.length) {
-      tbody.innerHTML = `<tr><td colspan="5"><div class="users-empty-table">${
+      tbody.innerHTML = `<tr><td colspan="6"><div class="users-empty-table">${
         searchTerm ? 'No users match your search.' : `No ${selectedStatus} users found.`
       }</div></td></tr>`;
       return;
@@ -51,19 +52,26 @@
     tbody.innerHTML = users.map((user) => {
       const isCurrentUser = Number(user.user_id) === Number(currentOptions.user.user_id);
       const isActive = Number(user.active) === 1;
+      const staffDetails = [
+        `Account ID: ${user.user_id}`,
+        user.staff_id ? `Staff ID: ${user.staff_id}` : '',
+        user.phone ? `Phone: ${user.phone}` : '',
+      ].filter(Boolean).join(' · ') || 'No staff ID or phone saved';
       return `
         <tr>
           <td>
             <div class="user-name-cell">
               <span class="user-initial" aria-hidden="true">${currentOptions.esc(user.name.trim().charAt(0).toUpperCase() || 'U')}</span>
-              <span><strong>${currentOptions.esc(user.name)}${isCurrentUser ? ' <em>(you)</em>' : ''}</strong><small>${currentOptions.esc(user.email)}</small></span>
+              <span><strong>${currentOptions.esc(user.name)}${isCurrentUser ? ' <em>(you)</em>' : ''}</strong><small>${currentOptions.esc(user.email)}</small><small class="user-extra-details">${currentOptions.esc(staffDetails)}</small></span>
             </div>
           </td>
           <td>${roleBadge(user.role)}</td>
           <td><span class="account-status ${isActive ? 'account-active' : 'account-inactive'}">${isActive ? 'Active' : 'Inactive'}</span></td>
+          <td>${currentOptions.esc(formatDateTime(user.last_login_at))}</td>
           <td>${currentOptions.esc(formatDate(user.created_at))}</td>
           <td>
             <div class="user-row-actions">
+              <button class="user-row-action" type="button" data-user-audit="${currentOptions.esc(user.user_id)}">History</button>
               <button class="user-row-action" type="button" data-edit-user="${currentOptions.esc(user.user_id)}">Edit</button>
               ${isActive && !isCurrentUser
                 ? `<button class="user-row-action user-row-danger" type="button" data-deactivate-user="${currentOptions.esc(user.user_id)}">Deactivate</button>`
@@ -79,10 +87,64 @@
   }
 
   function formatDate(value) {
+    if (!value) return 'Not recorded';
     const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
     const date = new Date(normalized);
     if (Number.isNaN(date.getTime())) return 'Date unavailable';
     return new Intl.DateTimeFormat('en-NG', { dateStyle: 'medium' }).format(date);
+  }
+
+  function formatDateTime(value) {
+    if (!value) return 'Not recorded';
+    const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+    const date = new Date(normalized);
+    if (Number.isNaN(date.getTime())) return 'Date unavailable';
+    return new Intl.DateTimeFormat('en-NG', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  }
+
+  function auditDescription(event) {
+    if (event.action === 'created') return 'Account created';
+    if (event.action === 'deactivated') return 'Account deactivated';
+    if (event.action === 'reactivated') return 'Account reactivated';
+    if (event.action === 'password_changed') return 'Password changed';
+    const fieldLabels = {
+      name: 'name',
+      email: 'email',
+      staff_id: 'staff ID',
+      phone: 'phone number',
+      role: 'role',
+      active: 'account status',
+      password: 'password',
+    };
+    const changed = (Array.isArray(event.changed_fields) ? event.changed_fields : [])
+      .map((field) => fieldLabels[field] || 'account details');
+    return changed.length ? `Updated ${changed.join(', ')}` : 'Account updated';
+  }
+
+  async function openUserAudit(user) {
+    const dialog = document.querySelector('#user-audit-dialog');
+    const title = document.querySelector('#user-audit-title');
+    const content = document.querySelector('#user-audit-content');
+    title.textContent = `Security history: ${user.name}`;
+    content.innerHTML = '<p class="user-audit-loading">Loading account history…</p>';
+    dialog.showModal();
+    try {
+      const result = await currentOptions.api(`/api/users/${encodeURIComponent(user.user_id)}/audit`);
+      if (!dialog.open) return;
+      const events = Array.isArray(result.events) ? result.events : [];
+      content.innerHTML = events.length
+        ? `<div class="user-audit-list">${events.map((event) => `
+            <article>
+              <div><strong>${currentOptions.esc(auditDescription(event))}</strong><small>By ${currentOptions.esc(event.actor_name)}${event.actor_user_id ? ` (account #${currentOptions.esc(event.actor_user_id)})` : ''} · Account name: ${currentOptions.esc(event.target_name)}</small></div>
+              <time>${currentOptions.esc(formatDateTime(event.created_at))}</time>
+            </article>
+          `).join('')}</div>`
+        : '<p class="user-audit-empty">No recorded account changes. History is collected from the date this feature was enabled.</p>';
+    } catch (error) {
+      if (dialog.open) {
+        content.innerHTML = `<p class="users-load-error" role="alert">${currentOptions.esc(error.message)}</p>`;
+      }
+    }
   }
 
   function showFormError(message) {
@@ -113,6 +175,8 @@
       : 'Create a sign-in account for a member of your store team.';
     document.querySelector('#user-name-input').value = user?.name || '';
     document.querySelector('#user-email-input').value = user?.email || '';
+    document.querySelector('#user-staff-id-input').value = user?.staff_id || '';
+    document.querySelector('#user-phone-input').value = user?.phone || '';
     document.querySelector('#user-role-input').value = user?.role || 'cashier';
     passwordLabel.textContent = isEditing ? 'New password' : 'Temporary password';
     passwordInput.required = !isEditing;
@@ -157,7 +221,7 @@
   async function loadUsers(thisRender = renderId) {
     const tbody = document.querySelector('#users-table-body');
     if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="5"><div class="users-empty-table">Loading team members…</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6"><div class="users-empty-table">Loading team members…</div></td></tr>';
     try {
       const result = await currentOptions.api('/api/users');
       if (thisRender !== renderId || !document.querySelector('#users-table-body')) return;
@@ -166,7 +230,7 @@
       updateSummary();
     } catch (error) {
       if (thisRender !== renderId || !document.querySelector('#users-table-body')) return;
-      tbody.innerHTML = `<tr><td colspan="5"><div class="users-load-error" role="alert">${currentOptions.esc(error.message)} <button id="retry-users" class="button button-outline" type="button">Try again</button></div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6"><div class="users-load-error" role="alert">${currentOptions.esc(error.message)} <button id="retry-users" class="button button-outline" type="button">Try again</button></div></td></tr>`;
       tbody.querySelector('#retry-users').addEventListener('click', () => loadUsers(thisRender));
       document.querySelector('#users-result-count').textContent = 'Unavailable';
     }
@@ -191,6 +255,8 @@
     error.hidden = true;
     const name = document.querySelector('#user-name-input').value.trim();
     const email = document.querySelector('#user-email-input').value.trim();
+    const staffId = document.querySelector('#user-staff-id-input').value.trim();
+    const phone = document.querySelector('#user-phone-input').value.trim();
     const role = document.querySelector('#user-role-input').value;
     const password = document.querySelector('#user-password').value;
     const passwordInput = document.querySelector('#user-password');
@@ -207,6 +273,10 @@
       document.querySelector('#user-email-input').focus();
       return;
     }
+    if (staffId.length > 50 || phone.length > 30) {
+      showFormError('Staff ID must be 50 characters or fewer and phone number 30 characters or fewer.');
+      return;
+    }
     if (!editingUser && password.length < 8) {
       showFormError('The temporary password must be at least 8 characters.');
       passwordInput.focus();
@@ -218,7 +288,7 @@
       return;
     }
 
-    const body = { name, email, role };
+    const body = { name, email, staff_id: staffId || null, phone: phone || null, role };
     if (password) body.password = password;
     if (editingUser) body.active = activeInput.checked;
     button.disabled = true;
@@ -285,6 +355,12 @@
     });
     root.querySelector('#refresh-users-button').addEventListener('click', () => loadUsers(thisRender));
     root.querySelector('#users-table-body').addEventListener('click', (event) => {
+      const auditButton = event.target.closest('[data-user-audit]');
+      if (auditButton) {
+        const user = currentUsers.find((item) => String(item.user_id) === auditButton.dataset.userAudit);
+        if (user) openUserAudit(user);
+        return;
+      }
       const editButton = event.target.closest('[data-edit-user]');
       if (editButton) {
         const user = currentUsers.find((item) => String(item.user_id) === editButton.dataset.editUser);
@@ -342,7 +418,7 @@
 
       <section class="users-table-card" aria-label="Team accounts">
         <div class="users-table-toolbar">
-          <label class="users-search"><span aria-hidden="true">⌕</span><input id="user-search" class="form-control" type="search" placeholder="Search name or email..." aria-label="Search team members"></label>
+          <label class="users-search"><span aria-hidden="true">⌕</span><input id="user-search" class="form-control" type="search" placeholder="Search name, email, staff ID or phone..." aria-label="Search team members"></label>
           <label class="visually-hidden" for="user-status-filter">Filter by account status</label>
           <select id="user-status-filter" class="form-select users-status-filter">
             <option value="active" selected>Active accounts</option>
@@ -353,11 +429,11 @@
         </div>
         <div class="users-table-wrap">
           <table class="users-table">
-            <thead><tr><th>Team member</th><th>Role</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead>
-            <tbody id="users-table-body"><tr><td colspan="5"><div class="users-empty-table">Loading team members…</div></td></tr></tbody>
+            <thead><tr><th>Team member</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Joined</th><th>Actions</th></tr></thead>
+            <tbody id="users-table-body"><tr><td colspan="6"><div class="users-empty-table">Loading team members…</div></td></tr></tbody>
           </table>
         </div>
-        <p class="users-history-note">Deactivated accounts remain in SIMS so past sales and stock movements keep their audit history.</p>
+        <p class="users-history-note">Account history records who created or changed an account and when. Password values are never shown. Earlier changes cannot be recovered; deactivated accounts remain in SIMS so past sales and stock movements keep their history.</p>
       </section>
 
       <dialog id="user-form-dialog" class="user-management-dialog" aria-labelledby="user-form-title">
@@ -370,6 +446,8 @@
           <div class="user-form-fields">
             <div class="user-form-field"><label for="user-name-input">Full name <span>*</span></label><input id="user-name-input" class="form-control" maxlength="120" autocomplete="name" required></div>
             <div class="user-form-field"><label for="user-email-input">Email address <span>*</span></label><input id="user-email-input" class="form-control" type="email" maxlength="160" autocomplete="email" required></div>
+            <div class="user-form-field"><label for="user-staff-id-input">Staff ID</label><input id="user-staff-id-input" class="form-control" maxlength="50" autocomplete="off"><small>Optional store staff or identification number; must be unique.</small></div>
+            <div class="user-form-field"><label for="user-phone-input">Phone number</label><input id="user-phone-input" class="form-control" type="tel" maxlength="30" autocomplete="tel"><small>Optional contact number, including country code if needed.</small></div>
             <div class="user-form-field"><label for="user-role-input">Role <span>*</span></label>
               <select id="user-role-input" class="form-select" required>
                 <option value="admin">Administrator</option><option value="storekeeper">Storekeeper</option><option value="cashier" selected>Cashier</option>
@@ -383,6 +461,19 @@
             <button id="save-user-button" class="button button-primary" type="submit">Create account</button>
           </div>
         </form>
+      </dialog>
+
+      <dialog id="user-audit-dialog" class="user-management-dialog user-audit-dialog" aria-labelledby="user-audit-title">
+        <div class="user-dialog-content">
+          <div class="user-dialog-heading">
+            <div><p class="users-eyebrow">ACCOUNT SECURITY</p><h2 id="user-audit-title">Security history</h2><p>Changes are recorded with the account administrator and time. Passwords and password values are not stored here.</p></div>
+            <button class="user-dialog-close" type="button" data-close-user-dialog="user-audit-dialog" aria-label="Close">×</button>
+          </div>
+          <div id="user-audit-content" aria-live="polite"></div>
+          <div class="user-dialog-actions">
+            <button class="button button-outline" type="button" data-close-user-dialog="user-audit-dialog">Close</button>
+          </div>
+        </div>
       </dialog>
 
       <dialog id="user-confirm-dialog" class="user-management-dialog user-confirm-dialog" aria-labelledby="user-confirm-title">

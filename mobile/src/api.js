@@ -31,27 +31,42 @@ export function isValidUser(user) {
   );
 }
 
-export async function apiRequest(baseUrl, path, { token, method = 'GET', body } = {}) {
+export async function apiRequest(baseUrl, path, {
+  token,
+  method = 'GET',
+  body,
+  responseType = 'json',
+} = {}) {
   const headers = {};
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (body !== undefined && !isFormData) headers['Content-Type'] = 'application/json';
 
   let response;
   try {
     response = await fetch(`${normalizeApiBaseUrl(baseUrl)}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
     });
   } catch {
     throw new Error('Cannot reach the SIMS server. Check the address and your network connection.');
   }
 
-  let data;
+  let responseBody;
   try {
-    data = await response.json();
+    responseBody = await response.text();
   } catch {
-    throw new Error('The SIMS server returned an unreadable response.');
+    throw new Error('The SIMS server response could not be read.');
+  }
+
+  let data;
+  if (responseType === 'text' && response.ok) return responseBody;
+  try {
+    data = responseBody ? JSON.parse(responseBody) : {};
+  } catch {
+    if (response.ok) throw new Error('The SIMS server returned an unreadable response.');
+    data = {};
   }
 
   if (!response.ok) {

@@ -17,6 +17,27 @@ db.pragma('busy_timeout = 5000');
 const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
 db.exec(schema);
 
+const userColumns = new Set(
+  db.prepare('PRAGMA table_info(users)').all().map((column) => column.name),
+);
+for (const column of ['staff_id', 'phone', 'last_login_at']) {
+  if (!userColumns.has(column)) {
+    db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT`);
+    if (column === 'staff_id') {
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id COLLATE NOCASE)');
+    }
+  }
+}
+
+const productColumns = new Set(
+  db.prepare('PRAGMA table_info(products)').all().map((column) => column.name),
+);
+for (const column of ['description', 'brand', 'production_date', 'expiry_date', 'image_path']) {
+  if (!productColumns.has(column)) {
+    db.exec(`ALTER TABLE products ADD COLUMN ${column} TEXT`);
+  }
+}
+
 // Add the required starter administrator only when one does not already exist.
 const adminExists = db
   .prepare('SELECT 1 FROM users WHERE email = ?')
@@ -35,10 +56,23 @@ if (!adminExists) {
   }
 
   const passwordHash = bcrypt.hashSync(initialPassword, 12);
-  db.prepare(
-    `INSERT INTO users (name, email, password_hash, role)
-     VALUES (?, ?, ?, ?)`,
-  ).run('System Administrator', 'admin@example.com', passwordHash, 'admin');
+  const createAdmin = db.transaction(() => {
+    const result = db.prepare(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES (?, ?, ?, ?)`,
+    ).run('System Administrator', 'admin@example.com', passwordHash, 'admin');
+    db.prepare(
+      `INSERT INTO user_audit_log
+         (target_user_id, target_name, actor_name, action, changed_fields)
+       VALUES (?, ?, ?, 'created', ?)`,
+    ).run(
+      result.lastInsertRowid,
+      'System Administrator',
+      'System',
+      JSON.stringify(['name', 'email', 'role', 'password']),
+    );
+  });
+  createAdmin();
 }
 
 module.exports = db;

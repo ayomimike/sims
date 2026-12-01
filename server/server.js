@@ -1,17 +1,48 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const express = require('express');
 const cors = require('cors');
 const bcrypt = require('bcryptjs');
+const multer = require('multer');
 const db = require('./db');
 const { router: authRouter, requireAuth } = require('./auth');
+const { recordUserAudit } = require('./user-audit');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 const webDirectory = path.resolve(__dirname, '..', 'web');
+const databasePath = process.env.DB_PATH || path.join(__dirname, 'sims.db');
+const productImageDirectory = path.join(path.dirname(databasePath), 'product-images');
 const USER_ROLES = ['admin', 'storekeeper', 'cashier'];
+const productImageExtensions = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+fs.mkdirSync(productImageDirectory, { recursive: true });
+
+const productImageUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, productImageDirectory),
+    filename: (_req, file, callback) => {
+      callback(null, `${randomUUID()}${productImageExtensions[file.mimetype]}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    if (!productImageExtensions[file.mimetype]) {
+      return callback(Object.assign(
+        new Error('Product images must be JPEG, PNG, or WebP files.'),
+        { status: 400 },
+      ));
+    }
+    return callback(null, true);
+  },
+});
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -54,6 +85,56 @@ function validId(value) {
 
 function validWholeNumber(value, minimum = 0) {
   return Number.isSafeInteger(value) && value >= minimum;
+}
+
+function validDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function normalizeProductInput(body) {
+  const normalized = { ...body };
+  for (const field of ['category_id', 'supplier_id']) {
+    if (normalized[field] === '') normalized[field] = null;
+  }
+  for (const field of ['unit_price', 'quantity', 'reorder_level', 'category_id', 'supplier_id']) {
+    if (typeof normalized[field] === 'string' && normalized[field].trim()) {
+      normalized[field] = Number(normalized[field]);
+    }
+  }
+  for (const field of ['description', 'brand', 'production_date', 'expiry_date']) {
+    if (normalized[field] === '') normalized[field] = null;
+  }
+  return normalized;
+}
+
+function uploadProductImage(req, res, next) {
+  if (!req.is('multipart/form-data')) return next();
+  return productImageUpload.single('image')(req, res, (error) => {
+    if (error) return next(error);
+    if (req.file) {
+      req.productImagePersisted = false;
+      res.once('finish', () => {
+        if (req.productImagePersisted) return;
+        fs.unlink(req.file.path, (unlinkError) => {
+          if (unlinkError && unlinkError.code !== 'ENOENT') {
+            console.error('Could not remove an unused product image:', unlinkError.message);
+          }
+        });
+      });
+    }
+    return next();
+  });
+}
+
+function removeProductImage(filename) {
+  if (!filename || path.basename(filename) !== filename) return;
+  fs.unlink(path.join(productImageDirectory, filename), (error) => {
+    if (error && error.code !== 'ENOENT') {
+      console.error('Could not remove an old product image:', error.message);
+    }
+  });
 }
 
 function updateLowStockAlert(productId, quantity, reorderLevel, productName) {
@@ -130,12 +211,25 @@ function productDetails(productId) {
   return db.prepare(
     `SELECT p.product_id, p.name, p.sku, p.barcode_value, p.category_id,
             c.name AS category_name, p.supplier_id, s.name AS supplier_name,
+            p.description, p.brand, p.production_date, p.expiry_date, p.image_path,
             p.unit_price, p.quantity, p.reorder_level, p.created_at, p.updated_at
      FROM products p
      LEFT JOIN categories c ON c.category_id = p.category_id
      LEFT JOIN suppliers s ON s.supplier_id = p.supplier_id
      WHERE p.product_id = ? AND p.active = 1`,
   ).get(productId);
+}
+
+const AUTO_BARCODE_PATTERN = /^INV\d{8,}$/;
+const RESERVED_BARCODE_ERROR = 'Barcodes such as INV00000001 are reserved for auto-generated codes. '
+  + 'Leave the field blank or use a different code.';
+
+function autoBarcode(productId) {
+  return `INV${String(productId).padStart(8, '0')}`;
+}
+
+function isReservedBarcode(value) {
+  return typeof value === 'string' && AUTO_BARCODE_PATTERN.test(value.trim());
 }
 
 function productInputError(body, isUpdate = false) {
@@ -157,6 +251,22 @@ function productInputError(body, isUpdate = false) {
   if (body.barcode_value !== undefined && body.barcode_value !== null
     && typeof body.barcode_value !== 'string') {
     return 'Barcode must be text.';
+  }
+  if (body.description !== undefined && body.description !== null
+    && (typeof body.description !== 'string' || body.description.length > 2000)) {
+    return 'Description must be text no longer than 2,000 characters.';
+  }
+  if (body.brand !== undefined && body.brand !== null
+    && (typeof body.brand !== 'string' || body.brand.length > 100)) {
+    return 'Brand or manufacturer must be text no longer than 100 characters.';
+  }
+  for (const field of ['production_date', 'expiry_date']) {
+    if (body[field] !== undefined && body[field] !== null && !validDate(body[field])) {
+      return `${field === 'production_date' ? 'Production' : 'Expiry'} date must be a valid YYYY-MM-DD date.`;
+    }
+  }
+  if (body.production_date && body.expiry_date && body.expiry_date < body.production_date) {
+    return 'Expiry date cannot be earlier than the production date.';
   }
   if (body.category_id !== undefined && body.category_id !== null
     && !validWholeNumber(body.category_id, 1)) {
@@ -357,9 +467,9 @@ app.get('/api/products', (req, res) => {
   const parameters = [];
 
   if (typeof search === 'string' && search.trim()) {
-    conditions.push('(p.name LIKE ? OR p.sku LIKE ? OR p.barcode_value LIKE ?)');
+    conditions.push('(p.name LIKE ? OR p.brand LIKE ? OR p.description LIKE ? OR p.sku LIKE ? OR p.barcode_value LIKE ?)');
     const term = `%${search.trim()}%`;
-    parameters.push(term, term, term);
+    parameters.push(term, term, term, term, term);
   }
   if (categoryId !== undefined) {
     if (!validId(categoryId)) return res.status(400).json({ error: 'category_id is invalid.' });
@@ -418,25 +528,37 @@ app.get('/api/products/:id', (req, res) => {
   return res.json({ product, transactions });
 });
 
-app.post('/api/products', requireRoles('admin', 'storekeeper'), (req, res, next) => {
-  const validationError = productInputError(req.body);
+app.post('/api/products', requireRoles('admin', 'storekeeper'), uploadProductImage, (req, res, next) => {
+  const body = normalizeProductInput(req.body || {});
+  delete body.remove_image;
+  const validationError = productInputError(body);
   if (validationError) return res.status(400).json({ error: validationError });
 
-  const openingQuantity = req.body.quantity === undefined ? 0 : req.body.quantity;
+  if (isReservedBarcode(body.barcode_value)) {
+    return res.status(400).json({ error: RESERVED_BARCODE_ERROR });
+  }
+
+  const openingQuantity = body.quantity === undefined ? 0 : body.quantity;
   try {
     const createProduct = db.transaction(() => {
       const result = db.prepare(
         `INSERT INTO products
-           (name, sku, barcode_value, category_id, supplier_id, unit_price, quantity, reorder_level)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+           (name, description, brand, production_date, expiry_date, image_path,
+            sku, barcode_value, category_id, supplier_id, unit_price, quantity, reorder_level)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       ).run(
-        req.body.name.trim(),
-        req.body.sku?.trim() || null,
-        req.body.barcode_value?.trim() || null,
-        req.body.category_id ?? null,
-        req.body.supplier_id ?? null,
-        req.body.unit_price ?? 0,
-        req.body.reorder_level ?? 5,
+        body.name.trim(),
+        body.description?.trim() || null,
+        body.brand?.trim() || null,
+        body.production_date || null,
+        body.expiry_date || null,
+        req.file?.filename || null,
+        body.sku?.trim() || null,
+        body.barcode_value?.trim() || null,
+        body.category_id ?? null,
+        body.supplier_id ?? null,
+        body.unit_price ?? 0,
+        body.reorder_level ?? 5,
       );
       const productId = Number(result.lastInsertRowid);
       if (openingQuantity > 0) {
@@ -455,6 +577,7 @@ app.post('/api/products', requireRoles('admin', 'storekeeper'), (req, res, next)
     });
 
     const product = createProduct();
+    if (req.file) req.productImagePersisted = true;
     return res.status(201).json({ product });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -462,13 +585,22 @@ app.post('/api/products', requireRoles('admin', 'storekeeper'), (req, res, next)
   }
 });
 
-app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), (req, res, next) => {
+app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), uploadProductImage, (req, res, next) => {
   if (!validId(req.params.id)) return res.status(400).json({ error: 'Product ID is invalid.' });
-  const validationError = productInputError(req.body, true);
+  const body = normalizeProductInput(req.body || {});
+  const removeImage = body.remove_image === 'true' || body.remove_image === true;
+  delete body.remove_image;
+  if (req.file) body.image_path = req.file.filename;
+  else if (removeImage) body.image_path = null;
+  const validationError = productInputError(body, true);
   if (validationError) return res.status(400).json({ error: validationError });
 
   const allowedFields = {
     name: ['name', (value) => value.trim()],
+    description: ['description', (value) => value?.trim() || null],
+    brand: ['brand', (value) => value?.trim() || null],
+    production_date: ['production_date', (value) => value || null],
+    expiry_date: ['expiry_date', (value) => value || null],
     sku: ['sku', (value) => value?.trim() || null],
     barcode_value: ['barcode_value', (value) => value?.trim() || null],
     category_id: ['category_id', (value) => value],
@@ -479,10 +611,14 @@ app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), (req, res, ne
   const assignments = [];
   const values = [];
   for (const [field, [column, normalize]] of Object.entries(allowedFields)) {
-    if (Object.hasOwn(req.body, field)) {
+    if (Object.hasOwn(body, field)) {
       assignments.push(`${column} = ?`);
-      values.push(normalize(req.body[field]));
+      values.push(normalize(body[field]));
     }
+  }
+  if (req.file || removeImage) {
+    assignments.push('image_path = ?');
+    values.push(req.file?.filename || null);
   }
   if (assignments.length === 0) {
     return res.status(400).json({ error: 'Enter at least one supported product field to update.' });
@@ -490,8 +626,26 @@ app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), (req, res, ne
   assignments.push("updated_at = datetime('now')");
   values.push(Number(req.params.id));
 
+  if (isReservedBarcode(body.barcode_value)) {
+    const productId = Number(req.params.id);
+    const barcode = body.barcode_value.trim();
+    const existing = db.prepare(
+      'SELECT barcode_value FROM products WHERE product_id = ? AND active = 1',
+    ).get(productId);
+    if (!existing) return res.status(404).json({ error: 'Product not found.' });
+    if (barcode !== existing.barcode_value && barcode !== autoBarcode(productId)) {
+      return res.status(400).json({ error: RESERVED_BARCODE_ERROR });
+    }
+  }
+
   try {
+    let previousImagePath = null;
     const updateProduct = db.transaction(() => {
+      const currentProduct = db.prepare(
+        'SELECT image_path FROM products WHERE product_id = ? AND active = 1',
+      ).get(Number(req.params.id));
+      if (!currentProduct) return null;
+      previousImagePath = currentProduct.image_path;
       const result = db.prepare(
         `UPDATE products SET ${assignments.join(', ')}
          WHERE product_id = ? AND active = 1`,
@@ -503,6 +657,10 @@ app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), (req, res, ne
     });
     const product = updateProduct();
     if (!product) return res.status(404).json({ error: 'Product not found.' });
+    if (req.file) req.productImagePersisted = true;
+    if (previousImagePath && previousImagePath !== product.image_path) {
+      removeProductImage(previousImagePath);
+    }
     return res.json({ product });
   } catch (error) {
     return sendDatabaseError(error, res, next);
@@ -697,7 +855,7 @@ app.patch('/api/alerts/:id/resolve', requireRoles('admin', 'storekeeper'), (req,
 // User administration is restricted to administrators.
 app.get('/api/users', requireRoles('admin'), (req, res) => {
   const users = db.prepare(
-    `SELECT user_id, name, email, role, active, created_at
+    `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
      FROM users ORDER BY name`,
   ).all();
   return res.json({ users });
@@ -705,26 +863,70 @@ app.get('/api/users', requireRoles('admin'), (req, res) => {
 
 app.post('/api/users', requireRoles('admin'), (req, res, next) => {
   const { name, email, password, role } = req.body || {};
+  const body = req.body || {};
+  const staffId = body.staff_id == null ? null : body.staff_id;
+  const phone = body.phone == null ? null : body.phone;
   if (typeof name !== 'string' || !name.trim()
     || typeof email !== 'string' || !email.trim()
     || typeof password !== 'string' || password.length < 8
+    || (staffId !== null && (typeof staffId !== 'string' || staffId.length > 50))
+    || (phone !== null && (typeof phone !== 'string' || phone.length > 30))
     || !USER_ROLES.includes(role)) {
     return res.status(400).json({
-      error: 'Provide a name, valid email, password of at least 8 characters, and supported role.',
+      error: 'Provide a name, valid email, password of at least 8 characters, supported role, and valid staff ID or phone number.',
     });
   }
   try {
-    const result = db.prepare(
-      `INSERT INTO users (name, email, password_hash, role)
-       VALUES (?, ?, ?, ?)`,
-    ).run(name.trim(), email.trim().toLowerCase(), bcrypt.hashSync(password, 12), role);
-    const user = db.prepare(
-      'SELECT user_id, name, email, role, active, created_at FROM users WHERE user_id = ?',
-    ).get(result.lastInsertRowid);
+    const passwordHash = bcrypt.hashSync(password, 12);
+    const createUser = db.transaction(() => {
+      const result = db.prepare(
+        `INSERT INTO users (name, email, staff_id, phone, password_hash, role)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        name.trim(),
+        email.trim().toLowerCase(),
+        typeof staffId === 'string' ? staffId.trim() || null : null,
+        typeof phone === 'string' ? phone.trim() || null : null,
+        passwordHash,
+        role,
+      );
+      const user = db.prepare(
+        `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
+         FROM users WHERE user_id = ?`,
+      ).get(result.lastInsertRowid);
+      recordUserAudit(db, {
+        target: user,
+        actor: req.user,
+        action: 'created',
+        changedFields: ['name', 'email', 'staff_id', 'phone', 'role', 'password'],
+      });
+      return user;
+    });
+    const user = createUser();
     return res.status(201).json({ user });
   } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'That email address or staff ID is already in use.' });
+    }
     return sendDatabaseError(error, res, next);
   }
+});
+
+app.get('/api/users/:id/audit', requireRoles('admin'), (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ error: 'User ID is invalid.' });
+  const userId = Number(req.params.id);
+  const target = db.prepare('SELECT user_id FROM users WHERE user_id = ?').get(userId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  const events = db.prepare(
+    `SELECT audit_id, target_name, actor_user_id, actor_name, action, changed_fields, created_at
+     FROM user_audit_log WHERE target_user_id = ?
+     ORDER BY audit_id DESC LIMIT 100`,
+  ).all(userId).map((event) => ({
+    ...event,
+    changed_fields: JSON.parse(event.changed_fields),
+  }));
+  return res.json({ events });
 });
 
 app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
@@ -738,17 +940,30 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
   const email = body.email === undefined ? existing.email : body.email;
   const role = body.role === undefined ? existing.role : body.role;
   const active = body.active === undefined ? existing.active : body.active;
+  const staffIdValue = body.staff_id === undefined ? existing.staff_id : body.staff_id;
+  const phoneValue = body.phone === undefined ? existing.phone : body.phone;
+  const staffId = staffIdValue == null
+    ? null
+    : typeof staffIdValue === 'string' ? staffIdValue.trim() || null : undefined;
+  const phone = phoneValue == null
+    ? null
+    : typeof phoneValue === 'string' ? phoneValue.trim() || null : undefined;
   if (typeof name !== 'string' || !name.trim()
     || typeof email !== 'string' || !email.trim()
     || !USER_ROLES.includes(role)
-    || ![0, 1, true, false].includes(active)) {
-    return res.status(400).json({ error: 'Name, email, role, or active status is invalid.' });
+    || ![0, 1, true, false].includes(active)
+    || staffId === undefined || (staffId && staffId.length > 50)
+    || phone === undefined || (phone && phone.length > 30)) {
+    return res.status(400).json({ error: 'Name, email, role, active status, staff ID, or phone number is invalid.' });
   }
-  if (userId === req.user.user_id && (role !== existing.role || active === 0 || active === false)) {
+  const normalizedName = name.trim();
+  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedActive = active ? 1 : 0;
+  if (userId === req.user.user_id && (role !== existing.role || normalizedActive === 0)) {
     return res.status(400).json({ error: 'You cannot deactivate or change your own role.' });
   }
   if (existing.role === 'admin' && existing.active === 1
-    && (role !== 'admin' || active === 0 || active === false)) {
+    && (role !== 'admin' || normalizedActive === 0)) {
     const otherAdmins = db.prepare(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND active = 1 AND user_id != ?",
     ).get(userId).count;
@@ -761,26 +976,56 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
     return res.status(400).json({ error: 'A new password must be at least 8 characters.' });
   }
 
+  const changedFields = [];
+  if (normalizedName !== existing.name) changedFields.push('name');
+  if (normalizedEmail !== existing.email) changedFields.push('email');
+  if (staffId !== (existing.staff_id || null)) changedFields.push('staff_id');
+  if (phone !== (existing.phone || null)) changedFields.push('phone');
+  if (role !== existing.role) changedFields.push('role');
+  if (normalizedActive !== existing.active) changedFields.push('active');
+  if (body.password !== undefined) changedFields.push('password');
+
   try {
     const passwordHash = body.password === undefined
       ? existing.password_hash
       : bcrypt.hashSync(body.password, 12);
-    db.prepare(
-      `UPDATE users SET name = ?, email = ?, role = ?, active = ?, password_hash = ?
-       WHERE user_id = ?`,
-    ).run(
-      name.trim(),
-      email.trim().toLowerCase(),
-      role,
-      active ? 1 : 0,
-      passwordHash,
-      userId,
-    );
-    const user = db.prepare(
-      'SELECT user_id, name, email, role, active, created_at FROM users WHERE user_id = ?',
-    ).get(userId);
+    const updateUser = db.transaction(() => {
+      db.prepare(
+        `UPDATE users SET name = ?, email = ?, staff_id = ?, phone = ?, role = ?,
+                          active = ?, password_hash = ?
+         WHERE user_id = ?`,
+      ).run(
+        normalizedName,
+        normalizedEmail,
+        staffId,
+        phone,
+        role,
+        normalizedActive,
+        passwordHash,
+        userId,
+      );
+      const user = db.prepare(
+        `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
+         FROM users WHERE user_id = ?`,
+      ).get(userId);
+      if (changedFields.length) {
+        const action = existing.active === 1 && normalizedActive === 0
+          ? 'deactivated'
+          : existing.active === 0 && normalizedActive === 1
+            ? 'reactivated'
+            : changedFields.length === 1 && changedFields[0] === 'password'
+              ? 'password_changed'
+              : 'updated';
+        recordUserAudit(db, { target: user, actor: req.user, action, changedFields });
+      }
+      return user;
+    });
+    const user = updateUser();
     return res.json({ user });
   } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'That email address or staff ID is already in use.' });
+    }
     return sendDatabaseError(error, res, next);
   }
 });
@@ -791,7 +1036,7 @@ app.delete('/api/users/:id', requireRoles('admin'), (req, res) => {
   if (userId === req.user.user_id) {
     return res.status(400).json({ error: 'You cannot deactivate your own account.' });
   }
-  const target = db.prepare('SELECT user_id, role, active FROM users WHERE user_id = ?').get(userId);
+  const target = db.prepare('SELECT user_id, name, role, active FROM users WHERE user_id = ?').get(userId);
   if (!target || target.active === 0) return res.status(404).json({ error: 'Active user not found.' });
   if (target.role === 'admin') {
     const activeAdmins = db.prepare(
@@ -801,7 +1046,16 @@ app.delete('/api/users/:id', requireRoles('admin'), (req, res) => {
       return res.status(400).json({ error: 'The last active administrator cannot be deactivated.' });
     }
   }
-  db.prepare('UPDATE users SET active = 0 WHERE user_id = ?').run(userId);
+  const deactivateUser = db.transaction(() => {
+    db.prepare('UPDATE users SET active = 0 WHERE user_id = ?').run(userId);
+    recordUserAudit(db, {
+      target,
+      actor: req.user,
+      action: 'deactivated',
+      changedFields: ['active'],
+    });
+  });
+  deactivateUser();
   return res.json({ message: 'User deactivated.' });
 });
 
@@ -882,6 +1136,10 @@ app.get('/api/reports/:type', requireRoles('admin', 'storekeeper'), (req, res) =
 });
 
 // Serve the plain HTML app when the web folder has been created.
+app.use('/product-images', express.static(productImageDirectory, {
+  dotfiles: 'deny',
+  index: false,
+}));
 if (fs.existsSync(webDirectory)) {
   app.use(express.static(webDirectory));
 }
@@ -897,6 +1155,13 @@ app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   if (error.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Request body must contain valid JSON.' });
+  }
+  if (error instanceof multer.MulterError) {
+    const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    const message = error.code === 'LIMIT_FILE_SIZE'
+      ? 'Product images must be 5 MB or smaller.'
+      : 'Only one product image can be uploaded at a time.';
+    return res.status(status).json({ error: message });
   }
   if (error.status) {
     return res.status(error.status).json({ error: error.message });

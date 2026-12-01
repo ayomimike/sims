@@ -5,4 +5,5 @@ node_modules/
 *.db
 *.db-shm
 *.db-wal
+server/product-images/
 **/.claude/

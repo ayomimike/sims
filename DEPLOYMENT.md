@@ -40,6 +40,17 @@ used to seed the first administrator if the database has no users. It is not
 stored in the database as plaintext. It can be removed from Railway after
 initialization, then the administrator should sign in and change that password.
 
+Product images are stored in a `product-images/` folder beside the SQLite
+database. With `DB_PATH=/data/sims.db`, images are saved under
+`/data/product-images`, so they persist with the same Railway volume. Include
+that folder in any separate volume backup.
+
+On startup, existing SQLite databases are migrated additively to store optional
+staff IDs and phone numbers, last successful sign-in times, and account audit
+events. Existing accounts and inventory history are retained. The audit trail
+starts when this version is deployed; it cannot recreate account changes from
+before deployment.
+
 ## 4. Deploy and verify
 
 After deployment, open the Railway-provided HTTPS URL:
