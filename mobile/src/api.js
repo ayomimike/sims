@@ -31,35 +31,74 @@ export function isValidUser(user) {
   );
 }
 
-export async function apiRequest(baseUrl, path, { token, method = 'GET', body } = {}) {
+export const REQUEST_TIMEOUT_MS = 12000;
+
+export async function apiRequest(baseUrl, path, {
+  token,
+  method = 'GET',
+  body,
+  signal,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
-  let response;
-  try {
-    response = await fetch(`${normalizeApiBaseUrl(baseUrl)}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new Error('Cannot reach the SIMS server. Check the address and your network connection.');
+  const url = `${normalizeApiBaseUrl(baseUrl)}${path}`;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onCallerAbort);
   }
 
-  let data;
   try {
-    data = await response.json();
-  } catch {
-    throw new Error('The SIMS server returned an unreadable response.');
-  }
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch {
+      if (timedOut) {
+        const error = new Error('The SIMS server is taking too long to answer. Check that it is running and that the address is right.');
+        error.code = 'TIMEOUT';
+        throw error;
+      }
+      if (signal?.aborted) {
+        const error = new Error('Request cancelled.');
+        error.code = 'ABORTED';
+        throw error;
+      }
+      throw new Error('Cannot reach the SIMS server. Check the address and your network connection.');
+    }
 
-  if (!response.ok) {
-    const error = new Error(
-      typeof data.error === 'string' ? data.error : 'The request could not be completed.',
-    );
-    error.status = response.status;
-    throw error;
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error(timedOut
+        ? 'The SIMS server is taking too long to answer. Check that it is running and that the address is right.'
+        : 'The SIMS server returned an unreadable response.');
+    }
+
+    if (!response.ok) {
+      const error = new Error(
+        typeof data?.error === 'string' ? data.error : 'The request could not be completed.',
+      );
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
   }
-  return data;
 }
