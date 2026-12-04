@@ -4,16 +4,10 @@
   stylesheet.href = 'settings.css';
   document.head.append(stylesheet);
 
-  const roleLabels = {
-    admin: 'Administrator',
-    storekeeper: 'Storekeeper',
-    cashier: 'Cashier',
-  };
-
   function render(container, options) {
     const user = options.user || {};
     const displayName = user.name || 'Team member';
-    const displayRole = roleLabels[user.role] || user.role || 'Staff';
+    const displayRole = window.SimsPermissions.displayRole(user);
     const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
 
     container.innerHTML = `

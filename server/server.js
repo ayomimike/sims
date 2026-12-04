@@ -10,6 +10,13 @@ const multer = require('multer');
 const db = require('./db');
 const { router: authRouter, requireAuth } = require('./auth');
 const { recordUserAudit } = require('./user-audit');
+const {
+  AVAILABLE_PAGES,
+  canAccessRequest,
+  parsePermissions,
+  publicUser,
+  requiredPagesForRequest,
+} = require('./role-access');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
@@ -56,14 +63,33 @@ app.get('/api/health', (req, res, next) => {
   }
 });
 app.use('/api', requireAuth);
+app.use('/api', (req, res, next) => {
+  if (!canAccessRequest(req.user, req)) {
+    return res.status(403).json({ error: 'You do not have permission to access this feature.' });
+  }
+  return next();
+});
 
 function requireRoles(...roles) {
   return (req, res, next) => {
+    if (roles.includes(req.user.role)
+      || (req.user.role === 'custom'
+        && requiredPagesForRequest(req)?.length
+        && canAccessRequest(req.user, req))) {
+      return next();
+    }
     if (!roles.includes(req.user.role)) {
       return res.status(403).json({ error: 'You do not have permission to do that.' });
     }
-    return next();
+    return res.status(403).json({ error: 'You do not have permission to do that.' });
   };
+}
+
+function requireAdministrator(req, res, next) {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only an administrator can do that.' });
+  }
+  return next();
 }
 
 function sendDatabaseError(error, res, next) {
@@ -379,7 +405,7 @@ app.get('/api/categories', (req, res) => {
   });
 });
 
-app.post('/api/categories', requireRoles('admin', 'storekeeper'), (req, res, next) => {
+app.post('/api/categories', requireAdministrator, (req, res, next) => {
   const { name } = req.body || {};
   if (typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'Category name is required.' });
@@ -528,7 +554,7 @@ app.get('/api/products/:id', (req, res) => {
   return res.json({ product, transactions });
 });
 
-app.post('/api/products', requireRoles('admin', 'storekeeper'), uploadProductImage, (req, res, next) => {
+app.post('/api/products', requireAdministrator, uploadProductImage, (req, res, next) => {
   const body = normalizeProductInput(req.body || {});
   delete body.remove_image;
   const validationError = productInputError(body);
@@ -852,53 +878,159 @@ app.patch('/api/alerts/:id/resolve', requireRoles('admin', 'storekeeper'), (req,
   return res.json({ message: 'Alert resolved.' });
 });
 
-// User administration is restricted to administrators.
-app.get('/api/users', requireRoles('admin'), (req, res) => {
+// Administrators define page-based custom roles; assigned users can only use them.
+app.get('/api/roles', (req, res) => {
+  const roles = db.prepare(
+    'SELECT custom_role_id, name, permissions, created_at, updated_at FROM custom_roles ORDER BY name',
+  ).all().map((role) => ({
+    ...role,
+    permissions: parsePermissions(role.permissions),
+  }));
+  return res.json({ roles, available_pages: AVAILABLE_PAGES });
+});
+
+app.post('/api/roles', requireRoles('admin'), (req, res, next) => {
+  const { name, permissions } = req.body || {};
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 60
+    || !Array.isArray(permissions) || permissions.length === 0
+    || permissions.some((page) => !AVAILABLE_PAGES.includes(page))) {
+    return res.status(400).json({
+      error: 'Provide a role name of 2 to 60 characters and at least one valid page permission.',
+    });
+  }
+  try {
+    const result = db.prepare(
+      'INSERT INTO custom_roles (name, permissions) VALUES (?, ?)',
+    ).run(name.trim(), JSON.stringify([...new Set(permissions)]));
+    const role = db.prepare(
+      'SELECT custom_role_id, name, permissions, created_at, updated_at FROM custom_roles WHERE custom_role_id = ?',
+    ).get(result.lastInsertRowid);
+    return res.status(201).json({
+      role: { ...role, permissions: parsePermissions(role.permissions) },
+    });
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'A role with that name already exists.' });
+    }
+    return sendDatabaseError(error, res, next);
+  }
+});
+
+app.put('/api/roles/:id', requireRoles('admin'), (req, res, next) => {
+  if (!validId(req.params.id)) return res.status(400).json({ error: 'Role ID is invalid.' });
+  const { name, permissions } = req.body || {};
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 60
+    || !Array.isArray(permissions) || permissions.length === 0
+    || permissions.some((page) => !AVAILABLE_PAGES.includes(page))) {
+    return res.status(400).json({
+      error: 'Provide a role name of 2 to 60 characters and at least one valid page permission.',
+    });
+  }
+  try {
+    const result = db.prepare(
+      `UPDATE custom_roles SET name = ?, permissions = ?, updated_at = datetime('now')
+       WHERE custom_role_id = ?`,
+    ).run(name.trim(), JSON.stringify([...new Set(permissions)]), Number(req.params.id));
+    if (!result.changes) return res.status(404).json({ error: 'Custom role not found.' });
+    const role = db.prepare(
+      'SELECT custom_role_id, name, permissions, created_at, updated_at FROM custom_roles WHERE custom_role_id = ?',
+    ).get(Number(req.params.id));
+    return res.json({ role: { ...role, permissions: parsePermissions(role.permissions) } });
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'A role with that name already exists.' });
+    }
+    return sendDatabaseError(error, res, next);
+  }
+});
+
+app.delete('/api/roles/:id', requireRoles('admin'), (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ error: 'Role ID is invalid.' });
+  const roleId = Number(req.params.id);
+  const assignedUsers = db.prepare(
+    'SELECT COUNT(*) AS count FROM users WHERE custom_role_id = ?',
+  ).get(roleId).count;
+  if (assignedUsers > 0) {
+    return res.status(409).json({ error: 'Reassign or deactivate users with this role before deleting it.' });
+  }
+  const result = db.prepare('DELETE FROM custom_roles WHERE custom_role_id = ?').run(roleId);
+  if (!result.changes) return res.status(404).json({ error: 'Custom role not found.' });
+  return res.json({ message: 'Custom role deleted.' });
+});
+
+function readUserWithRole(userId) {
+  const user = db.prepare(
+    `SELECT u.user_id, u.name, u.email, u.staff_id, u.phone, u.role, u.custom_role_id,
+            u.active, u.last_login_at, u.created_at,
+            r.name AS custom_role_name, r.permissions AS custom_role_permissions
+     FROM users u LEFT JOIN custom_roles r ON r.custom_role_id = u.custom_role_id
+     WHERE u.user_id = ?`,
+  ).get(userId);
+  return publicUser(user);
+}
+
+// Administrators and custom role managers can manage team accounts.
+app.get('/api/users', requireRoles('admin', 'custom'), (req, res) => {
+  const where = req.user.role === 'custom' ? 'WHERE u.custom_role_id = ?' : '';
+  const parameters = req.user.role === 'custom' ? [req.user.custom_role_id] : [];
   const users = db.prepare(
-    `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
-     FROM users ORDER BY name`,
-  ).all();
+    `SELECT u.user_id, u.name, u.email, u.staff_id, u.phone, u.role, u.custom_role_id,
+            u.active, u.last_login_at, u.created_at,
+            r.name AS custom_role_name, r.permissions AS custom_role_permissions
+     FROM users u LEFT JOIN custom_roles r ON r.custom_role_id = u.custom_role_id
+     ${where} ORDER BY u.name`,
+  ).all(...parameters).map(publicUser);
   return res.json({ users });
 });
 
-app.post('/api/users', requireRoles('admin'), (req, res, next) => {
+app.post('/api/users', requireRoles('admin', 'custom'), (req, res, next) => {
   const { name, email, password, role } = req.body || {};
   const body = req.body || {};
   const staffId = body.staff_id == null ? null : body.staff_id;
   const phone = body.phone == null ? null : body.phone;
+  const customRoleId = role === 'custom' && validId(body.custom_role_id)
+    ? Number(body.custom_role_id)
+    : null;
+  const customRole = customRoleId
+    ? db.prepare('SELECT custom_role_id FROM custom_roles WHERE custom_role_id = ?').get(customRoleId)
+    : null;
   if (typeof name !== 'string' || !name.trim()
     || typeof email !== 'string' || !email.trim()
     || typeof password !== 'string' || password.length < 8
     || (staffId !== null && (typeof staffId !== 'string' || staffId.length > 50))
     || (phone !== null && (typeof phone !== 'string' || phone.length > 30))
-    || !USER_ROLES.includes(role)) {
+    || (!USER_ROLES.includes(role) && role !== 'custom')
+    || (role === 'custom' && !customRole)
+    || (role !== 'custom' && body.custom_role_id !== undefined)) {
     return res.status(400).json({
       error: 'Provide a name, valid email, password of at least 8 characters, supported role, and valid staff ID or phone number.',
     });
+  }
+  if (req.user.role === 'custom'
+    && (role !== 'custom' || customRoleId !== req.user.custom_role_id)) {
+    return res.status(403).json({ error: 'Custom role managers can only create users with their own role.' });
   }
   try {
     const passwordHash = bcrypt.hashSync(password, 12);
     const createUser = db.transaction(() => {
       const result = db.prepare(
-        `INSERT INTO users (name, email, staff_id, phone, password_hash, role)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO users (name, email, staff_id, phone, password_hash, role, custom_role_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         name.trim(),
         email.trim().toLowerCase(),
         typeof staffId === 'string' ? staffId.trim() || null : null,
         typeof phone === 'string' ? phone.trim() || null : null,
         passwordHash,
-        role,
+        role === 'custom' ? 'cashier' : role,
+        customRoleId,
       );
-      const user = db.prepare(
-        `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
-         FROM users WHERE user_id = ?`,
-      ).get(result.lastInsertRowid);
+      const user = readUserWithRole(result.lastInsertRowid);
       recordUserAudit(db, {
         target: user,
         actor: req.user,
         action: 'created',
-        changedFields: ['name', 'email', 'staff_id', 'phone', 'role', 'password'],
+        changedFields: ['name', 'email', 'staff_id', 'phone', 'role', ...(customRoleId ? ['custom_role_id'] : []), 'password'],
       });
       return user;
     });
@@ -929,7 +1061,7 @@ app.get('/api/users/:id/audit', requireRoles('admin'), (req, res) => {
   return res.json({ events });
 });
 
-app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
+app.put('/api/users/:id', requireRoles('admin', 'custom'), (req, res, next) => {
   if (!validId(req.params.id)) return res.status(400).json({ error: 'User ID is invalid.' });
   const userId = Number(req.params.id);
   const body = req.body || {};
@@ -938,7 +1070,18 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
 
   const name = body.name === undefined ? existing.name : body.name;
   const email = body.email === undefined ? existing.email : body.email;
-  const role = body.role === undefined ? existing.role : body.role;
+  const existingRole = existing.custom_role_id ? 'custom' : existing.role;
+  const role = body.role === undefined ? existingRole : body.role;
+  const customRoleIdValue = body.custom_role_id === undefined
+    ? existing.custom_role_id
+    : body.custom_role_id;
+  const customRoleId = role === 'custom' && validId(customRoleIdValue)
+    ? Number(customRoleIdValue)
+    : null;
+  const customRoleExists = customRoleId
+    ? db.prepare('SELECT custom_role_id FROM custom_roles WHERE custom_role_id = ?').get(customRoleId)
+    : null;
+  const databaseRole = role === 'custom' ? 'cashier' : role;
   const active = body.active === undefined ? existing.active : body.active;
   const staffIdValue = body.staff_id === undefined ? existing.staff_id : body.staff_id;
   const phoneValue = body.phone === undefined ? existing.phone : body.phone;
@@ -950,7 +1093,9 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
     : typeof phoneValue === 'string' ? phoneValue.trim() || null : undefined;
   if (typeof name !== 'string' || !name.trim()
     || typeof email !== 'string' || !email.trim()
-    || !USER_ROLES.includes(role)
+    || (!USER_ROLES.includes(role) && role !== 'custom')
+    || (role === 'custom' && !customRoleExists)
+    || (role !== 'custom' && body.custom_role_id !== undefined && body.custom_role_id !== null)
     || ![0, 1, true, false].includes(active)
     || staffId === undefined || (staffId && staffId.length > 50)
     || phone === undefined || (phone && phone.length > 30)) {
@@ -959,11 +1104,18 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
   const normalizedName = name.trim();
   const normalizedEmail = email.trim().toLowerCase();
   const normalizedActive = active ? 1 : 0;
-  if (userId === req.user.user_id && (role !== existing.role || normalizedActive === 0)) {
+  if (req.user.role === 'custom'
+    && (existing.role === 'admin'
+      || existing.custom_role_id !== req.user.custom_role_id
+      || role !== existingRole
+      || customRoleId !== existing.custom_role_id)) {
+    return res.status(403).json({ error: 'Custom role managers can only update accounts assigned to their own role.' });
+  }
+  if (userId === req.user.user_id && (role !== existingRole || customRoleId !== existing.custom_role_id || normalizedActive === 0)) {
     return res.status(400).json({ error: 'You cannot deactivate or change your own role.' });
   }
-  if (existing.role === 'admin' && existing.active === 1
-    && (role !== 'admin' || normalizedActive === 0)) {
+  if (!existing.custom_role_id && existing.role === 'admin' && existing.active === 1
+    && (databaseRole !== 'admin' || customRoleId !== null || normalizedActive === 0)) {
     const otherAdmins = db.prepare(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND active = 1 AND user_id != ?",
     ).get(userId).count;
@@ -981,7 +1133,10 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
   if (normalizedEmail !== existing.email) changedFields.push('email');
   if (staffId !== (existing.staff_id || null)) changedFields.push('staff_id');
   if (phone !== (existing.phone || null)) changedFields.push('phone');
-  if (role !== existing.role) changedFields.push('role');
+  if (role !== existingRole || customRoleId !== existing.custom_role_id) {
+    changedFields.push('role');
+    if (customRoleId !== existing.custom_role_id) changedFields.push('custom_role_id');
+  }
   if (normalizedActive !== existing.active) changedFields.push('active');
   if (body.password !== undefined) changedFields.push('password');
 
@@ -992,22 +1147,20 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
     const updateUser = db.transaction(() => {
       db.prepare(
         `UPDATE users SET name = ?, email = ?, staff_id = ?, phone = ?, role = ?,
-                          active = ?, password_hash = ?
+                          custom_role_id = ?, active = ?, password_hash = ?
          WHERE user_id = ?`,
       ).run(
         normalizedName,
         normalizedEmail,
         staffId,
         phone,
-        role,
+        databaseRole,
+        customRoleId,
         normalizedActive,
         passwordHash,
         userId,
       );
-      const user = db.prepare(
-        `SELECT user_id, name, email, staff_id, phone, role, active, last_login_at, created_at
-         FROM users WHERE user_id = ?`,
-      ).get(userId);
+      const user = readUserWithRole(userId);
       if (changedFields.length) {
         const action = existing.active === 1 && normalizedActive === 0
           ? 'deactivated'
@@ -1030,14 +1183,20 @@ app.put('/api/users/:id', requireRoles('admin'), (req, res, next) => {
   }
 });
 
-app.delete('/api/users/:id', requireRoles('admin'), (req, res) => {
+app.delete('/api/users/:id', requireRoles('admin', 'custom'), (req, res) => {
   if (!validId(req.params.id)) return res.status(400).json({ error: 'User ID is invalid.' });
   const userId = Number(req.params.id);
   if (userId === req.user.user_id) {
     return res.status(400).json({ error: 'You cannot deactivate your own account.' });
   }
-  const target = db.prepare('SELECT user_id, name, role, active FROM users WHERE user_id = ?').get(userId);
+  const target = db.prepare(
+    'SELECT user_id, name, role, custom_role_id, active FROM users WHERE user_id = ?',
+  ).get(userId);
   if (!target || target.active === 0) return res.status(404).json({ error: 'Active user not found.' });
+  if (req.user.role === 'custom'
+    && (target.role === 'admin' || target.custom_role_id !== req.user.custom_role_id)) {
+    return res.status(403).json({ error: 'Custom role managers can only deactivate accounts assigned to their own role.' });
+  }
   if (target.role === 'admin') {
     const activeAdmins = db.prepare(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND active = 1",

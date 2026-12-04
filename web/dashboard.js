@@ -230,7 +230,7 @@
       const lowStock = Array.isArray(data.low_stock) ? data.low_stock : [];
       const recent = Array.isArray(data.recent) ? data.recent : [];
       const userName = options.user?.name ? `, ${options.esc(options.user.name.split(' ')[0])}` : '';
-      const canRestock = options.user?.role !== 'cashier';
+      const canRestock = window.SimsPermissions.hasPermission(options.user, 'stock-in');
 
       container.innerHTML = `
         <div class="dashboard-heading">
@@ -296,7 +296,7 @@
         <section class="dashboard-panel recent-panel">
           <div class="panel-heading">
             <div><h2>Recent stock activity</h2><p>The latest recorded stock movements</p></div>
-            ${options.user?.role === 'cashier' ? '' : '<a class="panel-link" href="#/stock-in">Stock activity <span aria-hidden="true">→</span></a>'}
+            ${window.SimsPermissions.hasPermission(options.user, 'stock-in') ? '<a class="panel-link" href="#/stock-in">Stock activity <span aria-hidden="true">→</span></a>' : ''}
           </div>
           ${renderTransactions(recent, options.esc)}
         </section>

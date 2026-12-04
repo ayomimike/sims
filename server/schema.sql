@@ -3,6 +3,14 @@
 
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS custom_roles (
+    custom_role_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    permissions TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -11,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
     phone TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'storekeeper', 'cashier')),
+    custom_role_id INTEGER REFERENCES custom_roles(custom_role_id) ON DELETE RESTRICT,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     last_login_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))

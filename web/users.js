@@ -7,21 +7,27 @@
   let renderId = 0;
   let currentOptions;
   let currentUsers = [];
+  let currentRoles = [];
+  let availableRolePages = [
+    'dashboard', 'products', 'scan', 'stock-in', 'stock-out', 'sales',
+    'labels', 'reports', 'alerts', 'suppliers', 'users', 'settings',
+  ];
   let searchTerm = '';
   let selectedStatus = 'active';
   let editingUserId = null;
+  let editingRoleId = null;
   let pendingActionUser = null;
   let pendingAction = null;
 
-  const roleLabels = {
+  const builtInRoleLabels = {
     admin: 'Administrator',
     storekeeper: 'Storekeeper',
     cashier: 'Cashier',
   };
 
-  function roleBadge(role) {
-    const label = roleLabels[role] || role;
-    return `<span class="user-role-badge role-${currentOptions.esc(role)}">${currentOptions.esc(label)}</span>`;
+  function roleBadge(user) {
+    const label = window.SimsPermissions.displayRole(user);
+    return `<span class="user-role-badge role-${currentOptions.esc(user.role)}">${currentOptions.esc(label)}</span>`;
   }
 
   function visibleUsers() {
@@ -65,13 +71,15 @@
               <span><strong>${currentOptions.esc(user.name)}${isCurrentUser ? ' <em>(you)</em>' : ''}</strong><small>${currentOptions.esc(user.email)}</small><small class="user-extra-details">${currentOptions.esc(staffDetails)}</small></span>
             </div>
           </td>
-          <td>${roleBadge(user.role)}</td>
+          <td>${roleBadge(user)}</td>
           <td><span class="account-status ${isActive ? 'account-active' : 'account-inactive'}">${isActive ? 'Active' : 'Inactive'}</span></td>
           <td>${currentOptions.esc(formatDateTime(user.last_login_at))}</td>
           <td>${currentOptions.esc(formatDate(user.created_at))}</td>
           <td>
             <div class="user-row-actions">
-              <button class="user-row-action" type="button" data-user-audit="${currentOptions.esc(user.user_id)}">History</button>
+              ${currentOptions.user.role === 'admin'
+                ? `<button class="user-row-action" type="button" data-user-audit="${currentOptions.esc(user.user_id)}">History</button>`
+                : ''}
               <button class="user-row-action" type="button" data-edit-user="${currentOptions.esc(user.user_id)}">Edit</button>
               ${isActive && !isCurrentUser
                 ? `<button class="user-row-action user-row-danger" type="button" data-deactivate-user="${currentOptions.esc(user.user_id)}">Deactivate</button>`
@@ -100,6 +108,103 @@
     const date = new Date(normalized);
     if (Number.isNaN(date.getTime())) return 'Date unavailable';
     return new Intl.DateTimeFormat('en-NG', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  }
+
+  function roleOptions(selectedUser) {
+    const options = [];
+    if (currentOptions.user.role === 'admin') {
+      for (const [role, label] of Object.entries(builtInRoleLabels)) {
+        options.push({ value: role, label });
+      }
+    }
+    const assignableRoles = currentOptions.user.role === 'custom'
+      ? currentRoles.filter((role) => Number(role.custom_role_id) === Number(currentOptions.user.custom_role_id))
+      : currentRoles;
+    for (const role of assignableRoles) {
+      options.push({
+        value: `custom:${role.custom_role_id}`,
+        label: role.name,
+      });
+    }
+    const selected = selectedUser?.role === 'custom'
+      ? `custom:${selectedUser.custom_role_id}`
+      : selectedUser?.role || (currentOptions.user.role === 'custom' ? `custom:${currentOptions.user.custom_role_id}` : 'cashier');
+    return { options, selected };
+  }
+
+  function renderRoleManager() {
+    const list = document.querySelector('#custom-role-list');
+    if (!list) return;
+    list.innerHTML = currentRoles.length
+      ? currentRoles.map((role) => `
+          <article class="custom-role-row">
+            <div><strong>${currentOptions.esc(role.name)}</strong><small>${(Array.isArray(role.permissions) ? role.permissions : []).map((page) => currentOptions.esc(page)).join(' · ')}</small></div>
+            <div class="user-row-actions">
+              <button class="user-row-action" type="button" data-edit-role="${currentOptions.esc(role.custom_role_id)}">Edit</button>
+              <button class="user-row-action user-row-danger" type="button" data-delete-role="${currentOptions.esc(role.custom_role_id)}">Delete</button>
+            </div>
+          </article>
+        `).join('')
+      : '<p class="users-empty-table">No custom roles created yet.</p>';
+  }
+
+  function editRole(role = null) {
+    const form = document.querySelector('#custom-role-form');
+    const name = document.querySelector('#custom-role-name');
+    const submit = document.querySelector('#save-custom-role');
+    if (!form || !name || !submit) return;
+    editingRoleId = role ? Number(role.custom_role_id) : null;
+    name.value = role?.name || '';
+    submit.textContent = role ? 'Save role' : 'Create role';
+    form.querySelectorAll('[name="role-page"]').forEach((input) => {
+      input.checked = Array.isArray(role?.permissions) && role.permissions.includes(input.value);
+    });
+    document.querySelector('#custom-role-error').hidden = true;
+  }
+
+  async function saveRole(event, thisRender) {
+    event.preventDefault();
+    const nameInput = document.querySelector('#custom-role-name');
+    const error = document.querySelector('#custom-role-error');
+    const button = document.querySelector('#save-custom-role');
+    const editing = editingRoleId !== null;
+    const permissions = [...document.querySelectorAll('[name="role-page"]:checked')].map((input) => input.value);
+    const name = nameInput.value.trim();
+    error.hidden = true;
+    if (name.length < 2 || name.length > 60 || !permissions.length) {
+      error.textContent = 'Enter a role name of 2 to 60 characters and choose at least one page.';
+      error.hidden = false;
+      return;
+    }
+    button.disabled = true;
+    try {
+      await currentOptions.api(editing
+        ? `/api/roles/${encodeURIComponent(editingRoleId)}`
+        : '/api/roles', {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify({ name, permissions }),
+      });
+      document.querySelector('#custom-role-form').hidden = true;
+      editRole();
+      currentOptions.toast(editing ? 'Custom role updated.' : 'Custom role created.');
+      await loadUsers(thisRender);
+    } catch (requestError) {
+      error.textContent = requestError.message;
+      error.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function deleteRole(role, thisRender) {
+    if (!window.confirm(`Delete the "${role.name}" role? Assigned accounts must be moved to another role first.`)) return;
+    try {
+      await currentOptions.api(`/api/roles/${encodeURIComponent(role.custom_role_id)}`, { method: 'DELETE' });
+      currentOptions.toast('Custom role deleted.');
+      await loadUsers(thisRender);
+    } catch (error) {
+      currentOptions.toast(error.message, 'error');
+    }
   }
 
   function auditDescription(event) {
@@ -177,7 +282,12 @@
     document.querySelector('#user-email-input').value = user?.email || '';
     document.querySelector('#user-staff-id-input').value = user?.staff_id || '';
     document.querySelector('#user-phone-input').value = user?.phone || '';
-    document.querySelector('#user-role-input').value = user?.role || 'cashier';
+    const roleInput = document.querySelector('#user-role-input');
+    const roles = roleOptions(user);
+    roleInput.innerHTML = roles.options.map((role) => (
+      `<option value="${currentOptions.esc(role.value)}">${currentOptions.esc(role.label)}</option>`
+    )).join('');
+    roleInput.value = roles.selected;
     passwordLabel.textContent = isEditing ? 'New password' : 'Temporary password';
     passwordInput.required = !isEditing;
     passwordInput.value = '';
@@ -223,10 +333,16 @@
     if (!tbody) return;
     tbody.innerHTML = '<tr><td colspan="6"><div class="users-empty-table">Loading team members…</div></td></tr>';
     try {
-      const result = await currentOptions.api('/api/users');
+      const [result, roleResult] = await Promise.all([
+        currentOptions.api('/api/users'),
+        currentOptions.api('/api/roles'),
+      ]);
       if (thisRender !== renderId || !document.querySelector('#users-table-body')) return;
       currentUsers = Array.isArray(result.users) ? result.users : [];
+      currentRoles = Array.isArray(roleResult.roles) ? roleResult.roles : [];
+      availableRolePages = Array.isArray(roleResult.available_pages) ? roleResult.available_pages : [];
       renderUsersTable();
+      renderRoleManager();
       updateSummary();
     } catch (error) {
       if (thisRender !== renderId || !document.querySelector('#users-table-body')) return;
@@ -244,6 +360,7 @@
       <article><span class="users-summary-icon admin-icon" aria-hidden="true">♙</span><div><small>Active team accounts</small><strong>${active.length}</strong><span>Users who can sign in</span></div></article>
       <article><span class="users-summary-icon storekeeper-icon" aria-hidden="true">▤</span><div><small>Storekeepers</small><strong>${active.filter((user) => user.role === 'storekeeper').length}</strong><span>Inventory operations</span></div></article>
       <article><span class="users-summary-icon cashier-icon" aria-hidden="true">▣</span><div><small>Cashiers</small><strong>${active.filter((user) => user.role === 'cashier').length}</strong><span>Sales access</span></div></article>
+      <article><span class="users-summary-icon cashier-icon" aria-hidden="true">✦</span><div><small>Custom-role accounts</small><strong>${active.filter((user) => user.role === 'custom').length}</strong><span>Custom page access</span></div></article>
     `;
   }
 
@@ -257,7 +374,7 @@
     const email = document.querySelector('#user-email-input').value.trim();
     const staffId = document.querySelector('#user-staff-id-input').value.trim();
     const phone = document.querySelector('#user-phone-input').value.trim();
-    const role = document.querySelector('#user-role-input').value;
+    const roleSelection = document.querySelector('#user-role-input').value;
     const password = document.querySelector('#user-password').value;
     const passwordInput = document.querySelector('#user-password');
     const activeInput = document.querySelector('#user-active-input');
@@ -288,7 +405,13 @@
       return;
     }
 
-    const body = { name, email, staff_id: staffId || null, phone: phone || null, role };
+    const body = { name, email, staff_id: staffId || null, phone: phone || null };
+    if (roleSelection.startsWith('custom:')) {
+      body.role = 'custom';
+      body.custom_role_id = Number(roleSelection.slice(7));
+    } else {
+      body.role = roleSelection;
+    }
     if (password) body.password = password;
     if (editingUser) body.active = activeInput.checked;
     button.disabled = true;
@@ -345,6 +468,35 @@
 
   function bindEvents(root, thisRender) {
     root.querySelector('#add-user-button').addEventListener('click', () => openUserForm());
+    root.querySelector('#new-custom-role')?.addEventListener('click', () => {
+      const form = root.querySelector('#custom-role-form');
+      form.hidden = false;
+      editRole();
+      root.querySelector('#custom-role-name').focus();
+    });
+    root.querySelector('#cancel-custom-role')?.addEventListener('click', () => {
+      root.querySelector('#custom-role-form').hidden = true;
+      editRole();
+    });
+    root.querySelector('#custom-role-form')?.addEventListener('submit', (event) => saveRole(event, thisRender));
+    root.querySelector('#custom-role-list')?.addEventListener('click', (event) => {
+      const editButton = event.target.closest('[data-edit-role]');
+      if (editButton) {
+        const role = currentRoles.find((item) => String(item.custom_role_id) === editButton.dataset.editRole);
+        if (role) {
+          const form = root.querySelector('#custom-role-form');
+          form.hidden = false;
+          editRole(role);
+          root.querySelector('#custom-role-name').focus();
+        }
+        return;
+      }
+      const deleteButton = event.target.closest('[data-delete-role]');
+      if (deleteButton) {
+        const role = currentRoles.find((item) => String(item.custom_role_id) === deleteButton.dataset.deleteRole);
+        if (role) deleteRole(role, thisRender);
+      }
+    });
     root.querySelector('#user-search').addEventListener('input', (event) => {
       searchTerm = event.currentTarget.value;
       renderUsersTable();
@@ -415,6 +567,33 @@
       <section id="users-summary" class="users-summary" aria-label="Team account summary">
         <article class="users-summary-loading">Loading team summary…</article>
       </section>
+
+      ${currentOptions.user.role === 'admin' ? `
+        <section class="users-table-card custom-role-manager" aria-labelledby="custom-role-heading">
+          <div class="users-table-toolbar">
+            <div><h2 id="custom-role-heading">Custom roles</h2><p>Create roles by selecting the pages they can use.</p></div>
+            <button id="new-custom-role" class="button button-outline" type="button">＋ Create custom role</button>
+          </div>
+          <form id="custom-role-form" hidden>
+            <label class="form-label" for="custom-role-name">Role name</label>
+            <input id="custom-role-name" class="form-control" maxlength="60" required>
+            <fieldset class="custom-role-pages">
+              <legend>Page access</legend>
+              ${availableRolePages.map((page) => `
+                <label><input type="checkbox" name="role-page" value="${currentOptions.esc(page)}">
+                  <span>${currentOptions.esc(page.replaceAll('-', ' '))}</span>
+                </label>
+              `).join('')}
+            </fieldset>
+            <p id="custom-role-error" class="users-load-error" role="alert" hidden></p>
+            <div class="user-row-actions">
+              <button id="cancel-custom-role" class="button button-outline" type="button">Cancel</button>
+              <button id="save-custom-role" class="button button-primary" type="submit">Create role</button>
+            </div>
+          </form>
+          <div id="custom-role-list"></div>
+        </section>
+      ` : ''}
 
       <section class="users-table-card" aria-label="Team accounts">
         <div class="users-table-toolbar">

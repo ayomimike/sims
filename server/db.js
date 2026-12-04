@@ -20,14 +20,18 @@ db.exec(schema);
 const userColumns = new Set(
   db.prepare('PRAGMA table_info(users)').all().map((column) => column.name),
 );
-for (const column of ['staff_id', 'phone', 'last_login_at']) {
+for (const column of ['staff_id', 'phone', 'last_login_at', 'custom_role_id']) {
   if (!userColumns.has(column)) {
-    db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT`);
+    const definition = column === 'custom_role_id'
+      ? 'INTEGER REFERENCES custom_roles(custom_role_id) ON DELETE RESTRICT'
+      : 'TEXT';
+    db.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
     if (column === 'staff_id') {
       db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id COLLATE NOCASE)');
     }
   }
 }
+db.exec('CREATE INDEX IF NOT EXISTS idx_users_custom_role_id ON users(custom_role_id)');
 
 const productColumns = new Set(
   db.prepare('PRAGMA table_info(products)').all().map((column) => column.name),

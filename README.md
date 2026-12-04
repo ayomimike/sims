@@ -23,8 +23,20 @@ suppliers, user management, and settings. Product management includes product
 details, dates, images, categories, and suppliers. Stock changes and sales are
 submitted to the same transactional API used by the web app. Labels include a
 printable QR code and the barcode value.
-On startup, a SIMS splash screen shows a shopping cart moving across the screen
-while the saved session is checked.
+
+Administrators can create custom roles by selecting page access in User
+Management. Custom-role users with Team Accounts access can manage only
+accounts assigned to their own role; only administrators can define or edit
+custom roles. Cashiers can scan products and print labels.
+
+Storekeeper access is limited to Dashboard, Scan, Stock in, Stock out, Labels,
+and Suppliers. Product management, Sales, Reports, Alerts, Team Accounts, and
+Settings are not available to the built-in Storekeeper role.
+Only Administrators can add products or categories, including when a custom
+role has product access.
+
+On startup, the app shows the SIMS splash screen, followed by an animated
+shopping cart while it restores the saved sign-in.
 
 ## Publish mobile app updates
 

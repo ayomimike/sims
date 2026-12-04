@@ -6,6 +6,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const db = require('./db');
 const { recordUserAudit } = require('./user-audit');
+const { hasPage, publicUser } = require('./role-access');
 const router = express.Router();
 
 const TOKEN_LIFETIME = '8h';
@@ -16,15 +17,6 @@ function getJwtSecret() {
     throw new Error('JWT_SECRET is not configured in server/.env');
   }
   return process.env.JWT_SECRET;
-}
-
-function publicUser(user) {
-  return {
-    user_id: user.user_id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-  };
 }
 
 // Verify the token and load the current user so deactivated accounts lose access.
@@ -51,8 +43,10 @@ function requireAuth(req, res, next) {
   }
 
   const user = db.prepare(
-    `SELECT user_id, name, email, role
-     FROM users
+    `SELECT u.user_id, u.name, u.email, u.role, u.custom_role_id,
+            r.name AS custom_role_name, r.permissions AS custom_role_permissions
+     FROM users u
+     LEFT JOIN custom_roles r ON r.custom_role_id = u.custom_role_id
      WHERE user_id = ? AND active = 1`,
   ).get(payload.user_id);
 
@@ -60,7 +54,7 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'This account is inactive or no longer exists.' });
   }
 
-  req.user = user;
+  req.user = publicUser(user);
   return next();
 }
 
@@ -74,9 +68,11 @@ router.post('/auth/login', (req, res, next) => {
     }
 
     const user = db.prepare(
-      `SELECT user_id, name, email, password_hash, role
-       FROM users
-       WHERE email = ? AND active = 1`,
+      `SELECT u.user_id, u.name, u.email, u.password_hash, u.role, u.custom_role_id,
+              r.name AS custom_role_name, r.permissions AS custom_role_permissions
+       FROM users u
+       LEFT JOIN custom_roles r ON r.custom_role_id = u.custom_role_id
+       WHERE u.email = ? AND u.active = 1`,
     ).get(email.trim().toLowerCase());
 
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
@@ -105,6 +101,9 @@ router.get('/auth/me', requireAuth, (req, res) => {
 
 // Change a password only after confirming the current password.
 router.post('/auth/change-password', requireAuth, (req, res, next) => {
+  if (!hasPage(req.user, 'settings')) {
+    return res.status(403).json({ error: 'You do not have permission to change your password here.' });
+  }
   try {
     const { current, next: newPassword } = req.body || {};
     if (typeof current !== 'string' || !current

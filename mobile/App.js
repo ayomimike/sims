@@ -14,18 +14,18 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { apiRequest, isValidUser, normalizeApiBaseUrl } from './src/api';
+import { hasPermission, roleLabel } from './src/permissions';
 import NativePages from './src/NativePages';
 
 const DEFAULT_API_URL = 'https://smart-inventory-server-production.up.railway.app/api';
 const TOKEN_KEY = 'sims_mobile_token';
-const MINIMUM_SPLASH_DURATION_MS = 1400;
 
 async function readStoredValue(key) {
   if (Platform.OS === 'web') {
@@ -50,26 +50,14 @@ async function deleteStoredValue(key) {
   await SecureStore.deleteItemAsync(key);
 }
 
-const roleLabels = {
-  admin: 'Administrator',
-  storekeeper: 'Storekeeper',
-  cashier: 'Cashier',
-};
-
-const roleTools = {
-  admin: ['Products', 'Stock movements', 'Sales', 'Reports', 'Team access'],
-  storekeeper: ['Products', 'Stock movements', 'Sales', 'Reports'],
-  cashier: ['Products', 'Sales'],
-};
-
 const mobileNavigation = [
   { route: 'dashboard', label: 'Dashboard', roles: ['admin', 'storekeeper', 'cashier'] },
   { route: 'products', label: 'Products', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'scan', label: 'Scan', roles: ['admin', 'storekeeper'] },
+  { route: 'scan', label: 'Scan', roles: ['admin', 'storekeeper', 'cashier'] },
   { route: 'stock-in', label: 'Stock in', roles: ['admin', 'storekeeper'] },
   { route: 'stock-out', label: 'Stock out', roles: ['admin', 'storekeeper'] },
   { route: 'sales', label: 'Sales', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'labels', label: 'Labels', roles: ['admin', 'storekeeper'] },
+  { route: 'labels', label: 'Labels', roles: ['admin', 'storekeeper', 'cashier'] },
   { route: 'reports', label: 'Reports', roles: ['admin', 'storekeeper'] },
   { route: 'alerts', label: 'Alerts', roles: ['admin', 'storekeeper', 'cashier'] },
   { route: 'suppliers', label: 'Suppliers', roles: ['admin', 'storekeeper'] },
@@ -83,6 +71,39 @@ function Brand({ compact = false }) {
       <View style={styles.brandMark}><Text style={styles.brandLetter}>S</Text></View>
       <Text style={styles.brandName}>SIMS<Text style={styles.brandPeriod}>.</Text></Text>
     </View>
+  );
+}
+
+function LoadingSplash() {
+  const cartPosition = useRef(new Animated.Value(0)).current;
+  const { width } = useWindowDimensions();
+  const trackWidth = Math.max(120, Math.min(width - 64, 340));
+
+  useEffect(() => {
+    const animation = Animated.loop(Animated.timing(cartPosition, {
+      toValue: trackWidth - 34,
+      duration: 1400,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }));
+    animation.start();
+    return () => animation.stop();
+  }, [cartPosition, trackWidth]);
+
+  return (
+    <SafeAreaView style={styles.splashScreen}>
+      <StatusBar barStyle="dark-content" />
+      <View style={styles.splashContent}>
+        <Brand />
+        <Text style={styles.splashTagline}>Smart inventory, made simple.</Text>
+        <View accessibilityLabel="Shopping cart loading" style={[styles.cartTrack, { width: trackWidth }]}>
+          <Animated.View style={[styles.cartMotion, { transform: [{ translateX: cartPosition }] }]}>
+            <Text style={styles.cartIcon}>🛒</Text>
+          </Animated.View>
+        </View>
+        <Text style={styles.splashLoadingText}>Loading your store…</Text>
+      </View>
+    </SafeAreaView>
   );
 }
 
@@ -124,11 +145,6 @@ function ActionButton({ label, onPress, disabled = false, secondary = false }) {
 
 function AppContent() {
   const apiUrl = DEFAULT_API_URL;
-  const { width: screenWidth } = useWindowDimensions();
-  const cartPosition = useRef(new Animated.Value(0)).current;
-  const splashStartedAt = useRef(Date.now());
-  const cartTrackWidth = Math.max(170, Math.min(300, screenWidth - 80));
-  const cartTravel = cartTrackWidth - 50;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -152,22 +168,14 @@ function AppContent() {
   const productRequestId = useRef(0);
   const barcodeHandled = useRef(false);
   const [loading, setLoading] = useState(true);
+  const [splashMinimumElapsed, setSplashMinimumElapsed] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
-    if (!loading) return undefined;
-
-    cartPosition.setValue(0);
-    const animation = Animated.loop(Animated.timing(cartPosition, {
-      toValue: cartTravel,
-      duration: 1600,
-      easing: Easing.linear,
-      useNativeDriver: true,
-    }));
-    animation.start();
-    return () => animation.stop();
-  }, [cartPosition, cartTravel, loading]);
+    const timer = setTimeout(() => setSplashMinimumElapsed(true), 1400);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -197,13 +205,6 @@ function AppContent() {
       } catch {
         if (active) setErrorMessage('Could not load the saved SIMS session. Please try again.');
       } finally {
-        const splashTimeRemaining = Math.max(
-          0,
-          MINIMUM_SPLASH_DURATION_MS - (Date.now() - splashStartedAt.current),
-        );
-        if (splashTimeRemaining) {
-          await new Promise((resolve) => setTimeout(resolve, splashTimeRemaining));
-        }
         if (active) setLoading(false);
       }
     }
@@ -392,32 +393,9 @@ function AppContent() {
     return `${serverUrl}/product-images/${encodeURIComponent(imagePath)}`;
   }
 
-  const availableNavigation = mobileNavigation.filter((item) => item.roles.includes(user?.role));
+  const availableNavigation = mobileNavigation.filter((item) => hasPermission(user, item.route));
 
-  if (loading) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" />
-        <View style={styles.loadingScreen}>
-          <View style={styles.splashBrand}>
-            <View style={styles.splashMark}><Text style={styles.splashMarkLetter}>S</Text></View>
-            <Text style={styles.splashBrandName}>SIMS<Text style={styles.splashBrandPeriod}>.</Text></Text>
-            <Text style={styles.splashTagline}>SMART INVENTORY MANAGEMENT</Text>
-          </View>
-          <View style={[styles.cartTrack, { width: cartTrackWidth }]}>
-            <View style={styles.cartTrackLine} />
-            <Animated.View style={[styles.loadingCart, { transform: [{ translateX: cartPosition }] }]}>
-              <View style={styles.cartHandle} />
-              <View style={styles.cartBasket} />
-              <View style={styles.cartWheelLeft} />
-              <View style={styles.cartWheelRight} />
-            </Animated.View>
-          </View>
-          <Text style={styles.loadingText}>Checking your SIMS session…</Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
+  if (loading || !splashMinimumElapsed) return <LoadingSplash />;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -466,7 +444,7 @@ function AppContent() {
               <>
             <Text style={styles.eyebrow}>MOBILE DASHBOARD</Text>
             <Text style={styles.homeTitle}>Welcome, {user.name.split(' ')[0]}.</Text>
-            <Text style={styles.homeSubtitle}>{roleLabels[user.role]} · Pull down to refresh</Text>
+            <Text style={styles.homeSubtitle}>{roleLabel(user)} · Pull down to refresh</Text>
 
             {dashboardError ? (
               <View accessibilityRole="alert" style={styles.errorBox}>
@@ -551,7 +529,7 @@ function AppContent() {
 
                 <View style={styles.accountFooter}>
                   <Text style={styles.accountFooterName}>{user.name}</Text>
-                  <Text style={styles.accountFooterRole}>{roleLabels[user.role]}</Text>
+                  <Text style={styles.accountFooterRole}>{roleLabel(user)}</Text>
                 </View>
               </>
             ) : null}
@@ -773,7 +751,7 @@ function AppContent() {
                 </ScrollView>
                 <View style={styles.navigationFooter}>
                   <Text style={styles.navigationUser}>{user.name}</Text>
-                  <Text style={styles.navigationRole}>{roleLabels[user.role]}</Text>
+                  <Text style={styles.navigationRole}>{roleLabel(user)}</Text>
                 </View>
               </SafeAreaView>
             </View>
@@ -893,6 +871,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#f5f6f8',
   },
+  splashScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f5f6f8' },
+  splashContent: { width: '100%', alignItems: 'center', paddingHorizontal: 24 },
+  splashTagline: { marginTop: -17, marginBottom: 34, color: '#778196', fontSize: 13 },
+  cartTrack: { height: 44, justifyContent: 'center', borderBottomWidth: 2, borderBottomColor: '#e5e8ed' },
+  cartMotion: { position: 'absolute', left: 0, bottom: 1 },
+  cartIcon: { fontSize: 28 },
+  splashLoadingText: { marginTop: 16, color: '#778196', fontSize: 12, fontWeight: '600' },
   keyboardView: { flex: 1 },
   loginScroll: {
     flexGrow: 1,
@@ -962,20 +947,7 @@ const styles = StyleSheet.create({
   },
   errorText: { color: '#a43b32', fontSize: 12, lineHeight: 18 },
   loginFootnote: { marginTop: 17, color: '#929baa', fontSize: 10, lineHeight: 16, textAlign: 'center' },
-  loadingScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, backgroundColor: '#f5f6f8' },
-  splashBrand: { alignItems: 'center' },
-  splashMark: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', marginBottom: 8, borderRadius: 16, backgroundColor: '#17233b' },
-  splashMarkLetter: { color: '#ffffff', fontSize: 30, fontWeight: '800' },
-  splashBrandName: { color: '#17233b', fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
-  splashBrandPeriod: { color: '#b8741a' },
-  splashTagline: { marginTop: 6, color: '#778196', fontSize: 9, fontWeight: '700', letterSpacing: 1.4 },
-  cartTrack: { height: 42, justifyContent: 'center', marginTop: 8 },
-  cartTrackLine: { position: 'absolute', right: 0, left: 0, top: 21, height: 2, borderRadius: 1, backgroundColor: '#e5e8ed' },
-  loadingCart: { position: 'absolute', left: 0, top: 3, width: 50, height: 34 },
-  cartHandle: { position: 'absolute', left: 0, top: 6, width: 18, height: 2, borderRadius: 1, backgroundColor: '#17233b', transform: [{ rotate: '52deg' }] },
-  cartBasket: { position: 'absolute', left: 13, top: 8, width: 29, height: 16, borderWidth: 2, borderColor: '#b8741a', borderRadius: 3 },
-  cartWheelLeft: { position: 'absolute', left: 18, top: 26, width: 6, height: 6, borderRadius: 3, backgroundColor: '#17233b' },
-  cartWheelRight: { position: 'absolute', left: 34, top: 26, width: 6, height: 6, borderRadius: 3, backgroundColor: '#17233b' },
+  loadingScreen: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   loadingText: { color: '#778196', fontSize: 12 },
   homeScreen: { flex: 1 },
   homeContentScroll: { flex: 1 },

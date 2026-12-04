@@ -2,19 +2,50 @@ const TOKEN_KEY = 'sims_token';
 const USER_KEY = 'sims_user';
 
 const navigationItems = [
-  { route: 'dashboard', label: 'Dashboard', icon: '▦', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'products', label: 'Products', icon: '▤', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'scan', label: 'Scan', icon: '⌗', roles: ['admin', 'storekeeper'] },
-  { route: 'stock-in', label: 'Stock in', icon: '↙', roles: ['admin', 'storekeeper'] },
-  { route: 'stock-out', label: 'Stock out', icon: '↗', roles: ['admin', 'storekeeper'] },
-  { route: 'sales', label: 'Sales', icon: '▣', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'labels', label: 'Labels', icon: '▧', roles: ['admin', 'storekeeper'] },
-  { route: 'reports', label: 'Reports', icon: '▥', roles: ['admin', 'storekeeper'] },
-  { route: 'alerts', label: 'Alerts', icon: '♧', roles: ['admin', 'storekeeper', 'cashier'] },
-  { route: 'suppliers', label: 'Suppliers', icon: '♙', roles: ['admin', 'storekeeper'] },
-  { route: 'users', label: 'Users', icon: '♧', roles: ['admin'] },
-  { route: 'settings', label: 'Settings', icon: '⚙', roles: ['admin', 'storekeeper', 'cashier'] },
+  { route: 'dashboard', label: 'Dashboard', icon: '▦' },
+  { route: 'products', label: 'Products', icon: '▤' },
+  { route: 'scan', label: 'Scan', icon: '⌗' },
+  { route: 'stock-in', label: 'Stock in', icon: '↙' },
+  { route: 'stock-out', label: 'Stock out', icon: '↗' },
+  { route: 'sales', label: 'Sales', icon: '▣' },
+  { route: 'labels', label: 'Labels', icon: '▧' },
+  { route: 'reports', label: 'Reports', icon: '▥' },
+  { route: 'alerts', label: 'Alerts', icon: '♧' },
+  { route: 'suppliers', label: 'Suppliers', icon: '♙' },
+  { route: 'users', label: 'Users', icon: '♧' },
+  { route: 'settings', label: 'Settings', icon: '⚙' },
 ];
+
+const builtInPermissions = {
+  admin: ['dashboard', 'products', 'scan', 'stock-in', 'stock-out', 'sales', 'labels', 'reports', 'alerts', 'suppliers', 'users', 'settings'],
+  storekeeper: ['dashboard', 'scan', 'stock-in', 'stock-out', 'labels', 'suppliers'],
+  cashier: ['dashboard', 'products', 'scan', 'sales', 'labels', 'alerts', 'settings'],
+};
+
+function hasPermission(user, page) {
+  if (user?.role === 'admin') return true;
+  const permissions = user?.role === 'custom' ? user.permissions : builtInPermissions[user?.role];
+  return Array.isArray(permissions) && permissions.includes(page);
+}
+
+function displayRole(user) {
+  const labels = { admin: 'Administrator', storekeeper: 'Storekeeper', cashier: 'Cashier' };
+  return user?.role === 'custom' ? user.role_name || 'Custom role' : labels[user?.role] || user?.role || 'Staff';
+}
+
+window.SimsPermissions = { hasPermission, displayRole };
+
+function isValidUser(user) {
+  return Boolean(user
+    && Number.isInteger(user.user_id)
+    && typeof user.name === 'string'
+    && typeof user.email === 'string'
+    && (['admin', 'storekeeper', 'cashier'].includes(user.role)
+      || (user.role === 'custom'
+        && Number.isInteger(user.custom_role_id)
+        && typeof user.role_name === 'string'
+        && Array.isArray(user.permissions))));
+}
 
 const pageDescriptions = {
   dashboard: ['Your store at a glance', 'Stock activity and store totals for your store.'],
@@ -110,14 +141,16 @@ function showApp() {
 
 function updateUserDetails() {
   const name = currentUser?.name || 'Team member';
-  const role = currentUser?.role || 'staff';
   elements.userName.textContent = name;
-  elements.userRole.textContent = role;
+  elements.userRole.textContent = displayRole(currentUser);
   elements.userAvatar.textContent = name.trim().charAt(0).toUpperCase() || 'U';
+  elements.alertsButton.hidden = !hasPermission(currentUser, 'alerts');
+  elements.globalSearchForm.hidden = !hasPermission(currentUser, 'products');
+  if (elements.settingsButton) elements.settingsButton.hidden = !hasPermission(currentUser, 'settings');
 }
 
 function visibleNavigation() {
-  return navigationItems.filter((item) => item.roles.includes(currentUser?.role));
+  return navigationItems.filter((item) => hasPermission(currentUser, item.route));
 }
 
 function renderNavigation() {
@@ -131,7 +164,9 @@ function renderNavigation() {
 
 function activeRoute() {
   const route = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  return visibleNavigation().some((item) => item.route === route) ? route : 'dashboard';
+  return visibleNavigation().some((item) => item.route === route)
+    ? route
+    : visibleNavigation()[0]?.route || 'settings';
 }
 
 function closeMobileNavigation() {
@@ -307,7 +342,7 @@ async function api(path, options = {}) {
 }
 
 async function refreshAlertCount() {
-  if (!currentUser) return;
+  if (!currentUser || !hasPermission(currentUser, 'alerts')) return;
   try {
     const result = await api('/api/alerts?status=new');
     const count = Array.isArray(result.alerts) ? result.alerts.length : 0;
@@ -341,7 +376,7 @@ async function signIn(event) {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    if (!result.token || !result.user || !['admin', 'storekeeper', 'cashier'].includes(result.user.role)) {
+    if (!result.token || !isValidUser(result.user)) {
       throw new Error('The server returned an invalid sign-in response.');
     }
 
@@ -373,7 +408,7 @@ async function restoreSession() {
 
   try {
     const result = await api('/api/auth/me');
-    if (!result.user || !['admin', 'storekeeper', 'cashier'].includes(result.user.role)) {
+    if (!isValidUser(result.user)) {
       throw new Error('The server returned an invalid account.');
     }
     currentUser = result.user;

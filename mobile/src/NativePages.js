@@ -15,6 +15,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Print from 'expo-print';
 import { qrcode } from 'qrcode-generator';
 import { apiRequest } from './api';
+import { hasPermission, roleLabel } from './permissions';
 
 const money = (value) => `₦${(Number(value) || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
 const dateTime = (value) => {
@@ -155,6 +156,21 @@ const reportLabels = {
   total: 'Total',
 };
 
+const rolePageLabels = {
+  dashboard: 'Dashboard',
+  products: 'Products',
+  scan: 'Scan',
+  'stock-in': 'Stock in',
+  'stock-out': 'Stock out',
+  sales: 'Sales',
+  labels: 'Labels',
+  reports: 'Reports',
+  alerts: 'Alerts',
+  suppliers: 'Suppliers',
+  users: 'Team accounts',
+  settings: 'Settings',
+};
+
 export default function NativePages({
   screen,
   apiUrl,
@@ -198,6 +214,9 @@ export default function NativePages({
   const [supplierForm, setSupplierForm] = useState(null);
   const [supplierSearch, setSupplierSearch] = useState('');
   const [userForm, setUserForm] = useState(null);
+  const [customRoles, setCustomRoles] = useState([]);
+  const [availableRolePages, setAvailableRolePages] = useState([]);
+  const [roleForm, setRoleForm] = useState(null);
   const [userSearch, setUserSearch] = useState('');
   const [userStatus, setUserStatus] = useState('active');
   const [selectedAuditUser, setSelectedAuditUser] = useState(null);
@@ -232,7 +251,7 @@ export default function NativePages({
         const [productResult, categoryResult, supplierResult] = await Promise.all([
           request('/products'),
           request('/categories'),
-          ['admin', 'storekeeper'].includes(user.role) ? request('/suppliers') : Promise.resolve({ suppliers: [] }),
+          hasPermission(user, 'suppliers') ? request('/suppliers') : Promise.resolve({ suppliers: [] }),
         ]);
         setProducts(productResult.products || []);
         setCategoryList(categoryResult.categories || []);
@@ -269,15 +288,20 @@ export default function NativePages({
         const result = await request('/suppliers');
         setSuppliers(result.suppliers || []);
       } else if (screen === 'users') {
-        const result = await request('/users');
+        const [result, roleResult] = await Promise.all([
+          request('/users'),
+          request('/roles'),
+        ]);
         setUsers(result.users || []);
+        setCustomRoles(roleResult.roles || []);
+        setAvailableRolePages(roleResult.available_pages || []);
       }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setBusy(false);
     }
-  }, [screen, alertStatus, reportType, request, user.role]);
+  }, [screen, alertStatus, reportType, request, user]);
 
   useEffect(() => {
     if (screen === 'products' || screen === 'stock-in' || screen === 'stock-out' || screen === 'sales'
@@ -476,6 +500,10 @@ export default function NativePages({
   }
 
   const startProductForm = useCallback((product) => {
+    if (!product && user.role !== 'admin') {
+      setError('Only an administrator can add products.');
+      return;
+    }
     setImageAsset(null);
     setRemoveProductImage(false);
     setProductForm(product ? {
@@ -497,7 +525,7 @@ export default function NativePages({
       sku: '', barcode_value: '', category_id: '', supplier_id: '',
       unit_price: '', quantity: '0', reorder_level: '5',
     });
-  }, []);
+  }, [user.role]);
 
   async function pickProductImage() {
     setError('');
@@ -518,6 +546,10 @@ export default function NativePages({
   }
 
   async function saveProduct() {
+    if (!productForm?.product_id && user.role !== 'admin') {
+      setError('Only an administrator can add products.');
+      return;
+    }
     if (!productForm?.name.trim()) return setError('Product name is required.');
     const imageMimeType = imageAsset?.mimeType || imageAsset?.file?.type;
     if (imageAsset && imageMimeType && !['image/jpeg', 'image/png', 'image/webp'].includes(imageMimeType)) {
@@ -597,6 +629,10 @@ export default function NativePages({
   }, [screen, initialProductId, openProduct, onProductOpened]);
 
   async function addCategory() {
+    if (user.role !== 'admin') {
+      setError('Only an administrator can add categories.');
+      return;
+    }
     if (!categoryName.trim()) return setError('Enter a category name.');
     setBusy(true);
     setError('');
@@ -681,6 +717,46 @@ export default function NativePages({
     ]);
   }
 
+  async function saveRole() {
+    if (!roleForm?.name.trim()) return setError('Enter a role name.');
+    if (!roleForm.permissions.length) return setError('Select at least one page.');
+    setBusy(true);
+    setError('');
+    try {
+      const editing = Boolean(roleForm.custom_role_id);
+      await request(editing ? `/roles/${roleForm.custom_role_id}` : '/roles', {
+        method: editing ? 'PUT' : 'POST',
+        body: { name: roleForm.name.trim(), permissions: roleForm.permissions },
+      });
+      setRoleForm(null);
+      await loadScreen();
+      setNotice(editing ? 'Custom role updated.' : 'Custom role created.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function deleteCustomRole(role) {
+    Alert.alert('Delete custom role?', `Delete ${role.name}? Roles assigned to team members cannot be deleted.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await request(`/roles/${role.custom_role_id}`, { method: 'DELETE' });
+            await loadScreen();
+            setNotice('Custom role deleted.');
+          } catch (requestError) {
+            setError(requestError.message);
+          }
+        },
+      },
+    ]);
+  }
+
   async function saveUser() {
     if (!userForm?.name.trim() || !userForm?.email.trim()) return setError('Enter a name and email address.');
     if (!userForm.user_id && userForm.password.length < 8) return setError('Password must be at least 8 characters.');
@@ -697,6 +773,7 @@ export default function NativePages({
         role: userForm.role,
         active: userForm.active,
       };
+      if (userForm.role === 'custom') body.custom_role_id = Number(userForm.custom_role_id);
       if (userForm.password) body.password = userForm.password;
       await request(editing ? `/users/${userForm.user_id}` : '/users', {
         method: editing ? 'PUT' : 'POST',
@@ -774,12 +851,29 @@ export default function NativePages({
   const visibleReportRows = reportRows.filter((row) => (
     !reportQuery || Object.values(row).some((value) => String(value ?? '').toLowerCase().includes(reportQuery))
   ));
+  const assignableCustomRoles = user.role === 'custom'
+    ? customRoles.filter((role) => Number(role.custom_role_id) === Number(user.custom_role_id))
+    : customRoles;
+  const assignableRoleOptions = [
+    ...(user.role === 'admin' ? [
+      { id: 'admin', name: 'Administrator' },
+      { id: 'storekeeper', name: 'Storekeeper' },
+      { id: 'cashier', name: 'Cashier' },
+    ] : []),
+    ...assignableCustomRoles.map((role) => ({
+      id: `custom:${role.custom_role_id}`,
+      name: role.name,
+    })),
+  ];
+  const canManageProducts = user.role === 'admin' || user.role === 'storekeeper'
+    || (user.role === 'custom' && hasPermission(user, 'products'));
+  const canCreateProducts = user.role === 'admin';
 
   return (
     <View style={styles.page}>
       <Text style={styles.eyebrow}>SIMS WORKSPACE</Text>
       <Text style={styles.title}>{pageTitles[screen]}</Text>
-      <Text style={styles.subtitle}>{user.name} · {user.role}</Text>
+      <Text style={styles.subtitle}>{user.name} · {roleLabel(user)}</Text>
       <Message text={error} error />
       <Message text={notice} />
       {busy && ['scan', 'settings'].includes(screen) ? <ActivityIndicator color="#b8741a" style={styles.loading} /> : null}
@@ -832,7 +926,7 @@ export default function NativePages({
             {selectedNativeProduct.description ? <Text style={styles.bodyText}>{selectedNativeProduct.description}</Text> : null}
             {selectedNativeProduct.production_date ? <Text style={styles.inlineDetail}>Production date: {selectedNativeProduct.production_date}</Text> : null}
             {selectedNativeProduct.expiry_date ? <Text style={styles.inlineDetail}>Expiry date: {selectedNativeProduct.expiry_date}</Text> : null}
-            {['admin', 'storekeeper'].includes(user.role) ? (
+            {canManageProducts ? (
               <Button label="Edit product" onPress={() => {
                 startProductForm(selectedNativeProduct);
                 setSelectedNativeProduct(null);
@@ -889,10 +983,12 @@ export default function NativePages({
               valueFor={(item) => item.category_id}
               labelFor={(item) => item.name}
             />
-            <View style={styles.inlineForm}>
-              <Field label="Add a category" value={categoryName} onChangeText={setCategoryName} />
-              <Button label="Add new category" secondary onPress={addCategory} disabled={busy} />
-            </View>
+            {canCreateProducts ? (
+              <View style={styles.inlineForm}>
+                <Field label="Add a category" value={categoryName} onChangeText={setCategoryName} />
+                <Button label="Add new category" secondary onPress={addCategory} disabled={busy} />
+              </View>
+            ) : null}
             <Text style={styles.label}>Supplier</Text>
             <ChoiceList
               items={[{ supplier_id: '', name: 'No supplier' }, ...supplierList]}
@@ -907,13 +1003,13 @@ export default function NativePages({
         ) : (
           <>
             <Field label="Search name, brand, SKU, or barcode" value={productSearch} onChangeText={setProductSearch} />
-            {['admin', 'storekeeper'].includes(user.role) ? (
+            {canCreateProducts ? (
               <>
                 <Button label="Add product" onPress={() => startProductForm(null)} />
                 <Button label="Add new category" secondary onPress={() => setCategoryFormOpen(true)} />
               </>
             ) : null}
-            {categoryFormOpen ? (
+            {categoryFormOpen && canCreateProducts ? (
               <Section title="New category">
                 <Field label="Category name" value={categoryName} onChangeText={setCategoryName} />
                 <Button label="Save category" onPress={addCategory} disabled={busy} />
@@ -931,10 +1027,12 @@ export default function NativePages({
                   {product.category_name ? ` · ${product.category_name}` : ''}
                 </Text>
                 <Button label="View details" secondary onPress={() => openProduct(product)} />
-                {['admin', 'storekeeper'].includes(user.role) ? (
+                {canManageProducts ? (
                   <Button label="Edit" secondary onPress={() => openProduct(product, true)} />
                 ) : null}
-                {user.role === 'admin' ? <Button label="Archive" danger onPress={() => archiveProduct(product)} /> : null}
+                {(user.role === 'admin' || (user.role === 'custom' && hasPermission(user, 'products')))
+                  ? <Button label="Archive" danger onPress={() => archiveProduct(product)} />
+                  : null}
               </Section>
             ))}
             {!busy && !filteredProducts.length ? <Text style={styles.empty}>No products match your search.</Text> : null}
@@ -1046,7 +1144,7 @@ export default function NativePages({
               <Text style={styles.bodyText}>{item.message}</Text>
               <Text style={styles.inlineDetail}>In stock: {item.quantity} · Reorder at: {item.reorder_level}</Text>
               <Text style={styles.hint}>{item.status === 'new' ? 'Created' : 'Resolved'}: {dateTime(item.status === 'new' ? item.created_at : item.resolved_at || item.created_at)}</Text>
-              {item.status === 'new' && ['admin', 'storekeeper'].includes(user.role) ? (
+              {item.status === 'new' && user.role !== 'cashier' && hasPermission(user, 'alerts') ? (
                 <>
                   <Button label="Restock this product" secondary onPress={() => onNavigate('stock-in')} />
                   <Button label="Mark resolved" onPress={() => resolveAlert(item.alert_id)} disabled={busy} />
@@ -1150,7 +1248,9 @@ export default function NativePages({
             <Section key={item.supplier_id} title={item.name}>
               <Text style={styles.bodyText}>{item.phone || 'No phone'} · {item.email || 'No email'}</Text>
               <Button label="Edit" secondary onPress={() => setSupplierForm({ ...item })} />
-              {user.role === 'admin' ? <Button label="Delete supplier" danger onPress={() => deleteSupplier(item)} /> : null}
+              {(user.role === 'admin' || (user.role === 'custom' && hasPermission(user, 'suppliers')))
+                ? <Button label="Delete supplier" danger onPress={() => deleteSupplier(item)} />
+                : null}
             </Section>
           ))}
           {!busy && !suppliers.length ? <Text style={styles.empty}>No suppliers saved yet.</Text> : null}
@@ -1188,10 +1288,62 @@ export default function NativePages({
                 valueFor={(item) => item.id}
                 labelFor={(item) => item.name}
               />
+              {user.role === 'admin' ? (
+                <Section title="Custom roles">
+                  <Text style={styles.hint}>Choose the pages each custom role can use. Team-account access also lets that role manage accounts assigned to itself.</Text>
+                  <Button label={roleForm ? 'Cancel role form' : 'Create custom role'} secondary onPress={() => {
+                    setError('');
+                    setRoleForm(roleForm ? null : { name: '', permissions: [] });
+                  }} />
+                  {roleForm ? (
+                    <View style={styles.inlineForm}>
+                      <Field label="Role name" value={roleForm.name} onChangeText={(value) => setRoleForm({ ...roleForm, name: value })} />
+                      <Text style={styles.label}>Page access</Text>
+                      {availableRolePages.map((page) => {
+                        const selected = roleForm.permissions.includes(page);
+                        return (
+                          <Button
+                            key={page}
+                            label={`${selected ? '✓ ' : ''}${rolePageLabels[page] || page}`}
+                            secondary
+                            onPress={() => setRoleForm({
+                              ...roleForm,
+                              permissions: selected
+                                ? roleForm.permissions.filter((permission) => permission !== page)
+                                : [...roleForm.permissions, page],
+                            })}
+                          />
+                        );
+                      })}
+                      <Button label="Save custom role" onPress={saveRole} disabled={busy} />
+                    </View>
+                  ) : null}
+                  {customRoles.map((role) => (
+                    <View key={role.custom_role_id} style={styles.inlineForm}>
+                      <DataRow
+                        title={role.name}
+                        detail={(Array.isArray(role.permissions) ? role.permissions : []).map((page) => rolePageLabels[page] || page).join(', ')}
+                      />
+                      <Button label="Edit role" secondary onPress={() => {
+                        setError('');
+                        setRoleForm({
+                          ...role,
+                          name: role.name,
+                          permissions: Array.isArray(role.permissions) ? role.permissions : [],
+                        });
+                      }} />
+                      <Button label="Delete role" danger onPress={() => deleteCustomRole(role)} />
+                    </View>
+                  ))}
+                  {!customRoles.length ? <Text style={styles.empty}>No custom roles created.</Text> : null}
+                </Section>
+              ) : null}
               <Button label={userForm ? 'Cancel account form' : 'Add team member'} secondary onPress={() => {
                 setError('');
                 setUserForm(userForm ? null : {
-                  name: '', email: '', staff_id: '', phone: '', role: 'cashier',
+                  name: '', email: '', staff_id: '', phone: '',
+                  role: user.role === 'custom' ? 'custom' : 'cashier',
+                  custom_role_id: user.role === 'custom' ? user.custom_role_id : '',
                   password: '', active: true,
                 });
               }} />
@@ -1203,13 +1355,15 @@ export default function NativePages({
                   <Field label="Phone" value={userForm.phone} keyboardType="phone-pad" onChangeText={(value) => setUserForm({ ...userForm, phone: value })} />
                   <Text style={styles.label}>Role</Text>
                   <ChoiceList
-                    items={[
-                      { id: 'admin', name: 'Administrator' },
-                      { id: 'storekeeper', name: 'Storekeeper' },
-                      { id: 'cashier', name: 'Cashier' },
-                    ]}
-                    selected={userForm.role}
-                    onSelect={(value) => setUserForm({ ...userForm, role: value })}
+                    items={assignableRoleOptions}
+                    selected={userForm.role === 'custom' ? `custom:${userForm.custom_role_id}` : userForm.role}
+                    onSelect={(value) => {
+                      if (String(value).startsWith('custom:')) {
+                        setUserForm({ ...userForm, role: 'custom', custom_role_id: String(value).slice(7) });
+                      } else {
+                        setUserForm({ ...userForm, role: value, custom_role_id: '' });
+                      }
+                    }}
                     valueFor={(item) => item.id}
                     labelFor={(item) => item.name}
                   />
@@ -1223,7 +1377,7 @@ export default function NativePages({
               {users.filter((item) => (userStatus === 'all' || (Number(item.active) === 1) === (userStatus === 'active'))
                 && `${item.name} ${item.email} ${item.staff_id || ''} ${item.phone || ''}`.toLowerCase().includes(userSearch.toLowerCase())).map((item) => (
                 <Section key={item.user_id} title={`${item.name}${item.user_id === user.user_id ? ' (you)' : ''}`}>
-                  <Text style={styles.bodyText}>{item.email} · {item.role}</Text>
+                  <Text style={styles.bodyText}>{item.email} · {roleLabel(item)}</Text>
                   <Text style={styles.hint}>Account #{item.user_id} · {item.staff_id || 'No staff ID'} · {item.phone || 'No phone'}</Text>
                   <Text style={styles.hint}>Last sign-in: {dateTime(item.last_login_at)} · Joined: {dateTime(item.created_at)}</Text>
                   <Button label="Edit account" secondary onPress={() => setUserForm({
@@ -1231,7 +1385,9 @@ export default function NativePages({
                     password: '',
                     active: Number(item.active) === 1,
                   })} />
-                  <Button label="View security history" secondary onPress={() => loadAudit(item)} />
+                  {user.role === 'admin'
+                    ? <Button label="View security history" secondary onPress={() => loadAudit(item)} />
+                    : null}
                 </Section>
               ))}
               {!busy && !users.length ? <Text style={styles.empty}>No team accounts found.</Text> : null}
@@ -1243,7 +1399,7 @@ export default function NativePages({
       {screen === 'settings' ? (
         <>
           <Section title="Signed-in account">
-            <DataRow title={user.name} detail={user.email} trailing={user.role} />
+            <DataRow title={user.name} detail={user.email} trailing={roleLabel(user)} />
             <Text style={styles.hint}>One store · Staff accounts and permissions are managed by an administrator.</Text>
           </Section>
           <Section title="Change password">

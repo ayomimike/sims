@@ -327,6 +327,7 @@
     const [categoryResult, supplierResult] = await Promise.all([
       options.api('/api/categories'),
       options.user?.role === 'admin' || options.user?.role === 'storekeeper'
+        || (options.user?.role === 'custom' && window.SimsPermissions.hasPermission(options.user, 'suppliers'))
         ? options.api('/api/suppliers')
         : Promise.resolve({ suppliers: [] }),
     ]);
@@ -455,6 +456,11 @@
     if (imageInput.files?.[0]) productData.set('image', imageInput.files[0]);
 
     const isEditing = Boolean(editingProduct);
+    if (!isEditing && formOptions.user?.role !== 'admin') {
+      error.textContent = 'Only an administrator can add products.';
+      error.hidden = false;
+      return;
+    }
     const endpoint = isEditing
       ? `/api/products/${encodeURIComponent(editingProduct.product_id)}`
       : '/api/products';
@@ -535,6 +541,10 @@
   }
 
   async function openCreate(options, callbacks = {}) {
+    if (options.user?.role !== 'admin') {
+      options.toast('Only an administrator can add products.', 'error');
+      return;
+    }
     return openForm(null, options, callbacks, callbacks.barcode || '');
   }
 

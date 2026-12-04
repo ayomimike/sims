@@ -1,4 +1,4 @@
-const VALID_ROLES = ['admin', 'storekeeper', 'cashier'];
+const VALID_ROLES = ['admin', 'storekeeper', 'cashier', 'custom'];
 
 export function normalizeApiBaseUrl(value) {
   let url;
@@ -27,7 +27,11 @@ export function isValidUser(user) {
       && Number.isInteger(user.user_id)
       && typeof user.name === 'string'
       && typeof user.email === 'string'
-      && VALID_ROLES.includes(user.role),
+      && VALID_ROLES.includes(user.role)
+      && (user.role !== 'custom'
+        || (typeof user.role_name === 'string'
+          && Number.isInteger(user.custom_role_id)
+          && Array.isArray(user.permissions))),
   );
 }
 

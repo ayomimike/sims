@@ -90,9 +90,11 @@
 
   function renderRows(products, options) {
     const role = options.user?.role;
-    const canManage = role === 'admin' || role === 'storekeeper';
-    const canDelete = role === 'admin';
-    const canPrint = role === 'admin' || role === 'storekeeper';
+    const hasPermission = window.SimsPermissions.hasPermission;
+    const canManage = role === 'admin' || role === 'storekeeper'
+      || (role === 'custom' && hasPermission(options.user, 'products'));
+    const canDelete = role === 'admin' || (role === 'custom' && hasPermission(options.user, 'products'));
+    const canPrint = hasPermission(options.user, 'labels');
 
     if (!products.length) {
       return `
@@ -181,6 +183,11 @@
     const input = container.querySelector('#new-category-name');
     const errorElement = container.querySelector('#category-dialog-error');
     const button = event.currentTarget.querySelector('[type="submit"]');
+    if (options.user?.role !== 'admin') {
+      errorElement.textContent = 'Only an administrator can add categories.';
+      errorElement.hidden = false;
+      return;
+    }
     const name = input.value.trim();
     if (!name) {
       errorElement.textContent = 'Enter a category name.';
@@ -394,7 +401,7 @@
           <p class="page-subtitle">Manage the items you keep in stock at your store.</p>
         </div>
         <div class="products-heading-actions">
-          ${options.user?.role === 'admin' || options.user?.role === 'storekeeper'
+          ${options.user?.role === 'admin'
             ? '<button id="new-category-button" class="button button-outline" type="button"><span aria-hidden="true">＋</span> New category</button><button id="new-product-button" class="button button-amber" type="button"><span aria-hidden="true">＋</span> Add product</button>'
             : ''}
         </div>

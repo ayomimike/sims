@@ -44,7 +44,8 @@
           ${alert.status === 'new' && canManage
             ? `<button class="button button-outline alert-resolve-button" type="button" data-resolve-alert="${currentOptions.esc(alert.alert_id)}">Mark resolved</button>`
             : ''}
-          ${alert.status === 'new' && (currentOptions.user?.role === 'admin' || currentOptions.user?.role === 'storekeeper')
+          ${alert.status === 'new' && (currentOptions.user?.role === 'admin' || currentOptions.user?.role === 'storekeeper'
+            || (currentOptions.user?.role === 'custom' && window.SimsPermissions.hasPermission(currentOptions.user, 'stock-in')))
             ? `<a class="button button-amber alert-restock-button" href="#/stock-in?product_id=${encodeURIComponent(alert.product_id)}">Restock</a>`
             : ''}
           <a class="alert-product-link" href="#/products">View products <span aria-hidden="true">→</span></a>
@@ -70,7 +71,8 @@
     }
 
     emptyElement.hidden = true;
-    const canManage = currentOptions.user?.role === 'admin' || currentOptions.user?.role === 'storekeeper';
+    const canManage = currentOptions.user?.role === 'admin' || currentOptions.user?.role === 'storekeeper'
+      || (currentOptions.user?.role === 'custom' && window.SimsPermissions.hasPermission(currentOptions.user, 'alerts'));
     list.innerHTML = alerts.map((alert) => renderAlertCard(alert, canManage)).join('');
   }
 
