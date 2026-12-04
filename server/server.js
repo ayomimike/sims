@@ -233,6 +233,20 @@ function recordTransaction({ productId, type, quantity, userId, note }) {
   return { product_id: productId, quantity: newBalance };
 }
 
+// INV plus eight or more digits is reserved for the auto-generated barcodes
+// created by the products_generate_barcode trigger in schema.sql.
+const AUTO_BARCODE_PATTERN = /^INV\d{8,}$/;
+const RESERVED_BARCODE_ERROR = 'Barcodes such as INV00000001 are reserved for auto-generated codes. '
+  + 'Leave the field blank or use a different code.';
+
+function autoBarcode(productId) {
+  return `INV${String(productId).padStart(8, '0')}`;
+}
+
+function isReservedBarcode(value) {
+  return typeof value === 'string' && AUTO_BARCODE_PATTERN.test(value.trim());
+}
+
 function productDetails(productId) {
   return db.prepare(
     `SELECT p.product_id, p.name, p.sku, p.barcode_value, p.category_id,
@@ -244,18 +258,6 @@ function productDetails(productId) {
      LEFT JOIN suppliers s ON s.supplier_id = p.supplier_id
      WHERE p.product_id = ? AND p.active = 1`,
   ).get(productId);
-}
-
-const AUTO_BARCODE_PATTERN = /^INV\d{8,}$/;
-const RESERVED_BARCODE_ERROR = 'Barcodes such as INV00000001 are reserved for auto-generated codes. '
-  + 'Leave the field blank or use a different code.';
-
-function autoBarcode(productId) {
-  return `INV${String(productId).padStart(8, '0')}`;
-}
-
-function isReservedBarcode(value) {
-  return typeof value === 'string' && AUTO_BARCODE_PATTERN.test(value.trim());
 }
 
 function productInputError(body, isUpdate = false) {
@@ -652,6 +654,7 @@ app.put('/api/products/:id', requireRoles('admin', 'storekeeper'), uploadProduct
   assignments.push("updated_at = datetime('now')");
   values.push(Number(req.params.id));
 
+  // Keep the existing auto-generated code or this product's current code.
   if (isReservedBarcode(body.barcode_value)) {
     const productId = Number(req.params.id);
     const barcode = body.barcode_value.trim();
